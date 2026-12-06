@@ -8,19 +8,22 @@ import { supabase } from '../../../lib/supabase';
 interface BulkingQueue {
   id: string;
   user_id: string;
+  bank_sampah_id: string | null;
+  nama_nasabah: string;
   total_estimasi_berat: number;
   metode_penyerahan: string | null;
   status: string;
-  profiles?: { nama: string };
 }
 
 export default function BankSampahDashboard() {
   const router = useRouter();
+  const [bankId, setBankId] = useState<string>('');
+  const [namaBank, setNamaBank] = useState<string>('');
   const [antrean, setAntrean] = useState<BulkingQueue[]>([]);
   const [selectedItem, setSelectedItem] = useState<BulkingQueue | null>(null);
   const [beratAktual, setBeratAktual] = useState<number>(0);
   const [loading, setLoading] = useState(true);
-  const [notif, setNotif] = useState('');
+  const [notif, setNotif] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
   const loadAntrean = async () => {
     const { data: authData } = await supabase.auth.getUser();
@@ -29,13 +32,34 @@ export default function BankSampahDashboard() {
       return;
     }
 
-    const { data } = await supabase
+    const currentBankId = authData.user.id;
+    setBankId(currentBankId);
+
+    // Ambil semua profil untuk memetakan nama Bank Sampah & nama Nasabah
+    const { data: allProfiles } = await supabase.from('profiles').select('id, nama');
+    const profileMap = new Map((allProfiles || []).map((p) => [p.id, p.nama]));
+    setNamaBank(profileMap.get(currentBankId) || 'Unit Bank Sampah');
+
+    // Ambil antrean yang belum diklaim (bank_sampah_id IS NULL) ATAU milik unit Bank Sampah ini
+    const { data: bulkData } = await supabase
       .from('wadah_bulking')
-      .select('*, profiles(nama)')
-      .in('status', ['siap_diserahkan', 'dalam_penyerahan', 'terkonfirmasi'])
+      .select('*')
+      .in('status', [
+        'menunggu_penjemputan',
+        'sedang_dijemput',
+        'dalam_penyerahan',
+        'terkonfirmasi',
+      ])
+      .or(`bank_sampah_id.is.null,bank_sampah_id.eq.${currentBankId}`)
       .order('id', { ascending: false });
 
-    if (data) setAntrean(data as BulkingQueue[]);
+    if (bulkData) {
+      const mapped = bulkData.map((row) => ({
+        ...row,
+        nama_nasabah: profileMap.get(row.user_id) || 'Nasabah',
+      }));
+      setAntrean(mapped);
+    }
     setLoading(false);
   };
 
@@ -44,11 +68,38 @@ export default function BankSampahDashboard() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  // Kunci Order Jemput (Mencegah 2 Bank Sampah mengambil order yang sama)
+  const handleAmbilOrder = async (item: BulkingQueue) => {
+    if (!bankId) return;
+
+    const { data, error } = await supabase
+      .from('wadah_bulking')
+      .update({
+        bank_sampah_id: bankId,
+        status: 'sedang_dijemput',
+      })
+      .eq('id', item.id)
+      .is('bank_sampah_id', null)
+      .select();
+
+    if (error || !data || data.length === 0) {
+      setNotif({
+        type: 'err',
+        text: 'Order ini baru saja diambil oleh unit Bank Sampah lain.',
+      });
+    } else {
+      setNotif({
+        type: 'ok',
+        text: `Order penjemputan atas nama ${item.nama_nasabah} berhasil dikunci untuk unit Anda!`,
+      });
+    }
+    await loadAntrean();
+  };
+
   const handleKonfirmasiTimbangan = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedItem || beratAktual <= 0) return;
 
-    // Konversi contoh: 1 gram = Rp 5 (atau Rp 5.000 / kg)
     const nominalPendapatan = beratAktual * 5;
 
     await supabase.from('transaksi_pendapatan').insert({
@@ -63,9 +114,10 @@ export default function BankSampahDashboard() {
       .update({ status: 'terkonfirmasi' })
       .eq('id', selectedItem.id);
 
-    setNotif(
-      `Timbangan fisik (${beratAktual.toLocaleString('id-ID')} gram) berhasil dikonfirmasi dan diteruskan ke Admin untuk konversi poin (BR-01).`
-    );
+    setNotif({
+      type: 'ok',
+      text: `Timbangan fisik (${beratAktual.toLocaleString('id-ID')} gram) dikonfirmasi dan diteruskan ke Admin (BR-01).`,
+    });
     setSelectedItem(null);
     setBeratAktual(0);
     await loadAntrean();
@@ -88,7 +140,7 @@ export default function BankSampahDashboard() {
               Trash<span className="text-emerald-600">Pay</span>
             </Link>
             <span className="px-2.5 py-0.5 text-xs font-bold bg-sky-100 text-sky-700 rounded-md">
-              Unit Bank Sampah
+              {namaBank}
             </span>
           </div>
           <button
@@ -101,14 +153,13 @@ export default function BankSampahDashboard() {
       </header>
 
       <main className="max-w-6xl mx-auto px-4 sm:px-6 py-8 space-y-6">
-        {/* Statistik Operasional */}
         <div className="grid sm:grid-cols-3 gap-4">
           <div className="bg-white p-5 rounded-2xl border border-slate-200">
-            <p className="text-xs font-semibold text-slate-500">Total Setoran Masuk</p>
+            <p className="text-xs font-semibold text-slate-500">Order Masuk &amp; Tersedia</p>
             <p className="text-2xl font-extrabold text-slate-900 mt-1">{antrean.length}</p>
           </div>
           <div className="bg-white p-5 rounded-2xl border border-slate-200">
-            <p className="text-xs font-semibold text-slate-500">Perlu Penjemputan / Timbang</p>
+            <p className="text-xs font-semibold text-slate-500">Perlu Dijemput / Ditimbang</p>
             <p className="text-2xl font-extrabold text-amber-600 mt-1">{menungguProses}</p>
           </div>
           <div className="bg-white p-5 rounded-2xl border border-slate-200">
@@ -118,20 +169,25 @@ export default function BankSampahDashboard() {
         </div>
 
         {notif && (
-          <div className="p-4 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-sm font-medium flex justify-between">
-            <span>{notif}</span>
-            <button onClick={() => setNotif('')} className="text-xs font-bold underline">
+          <div
+            className={`p-4 rounded-xl border text-sm font-medium flex justify-between ${
+              notif.type === 'ok'
+                ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                : 'bg-rose-50 border-rose-200 text-rose-700'
+            }`}
+          >
+            <span>{notif.text}</span>
+            <button onClick={() => setNotif(null)} className="text-xs font-bold underline">
               Tutup
             </button>
           </div>
         )}
 
-        {/* Panel Input Timbangan Fisik */}
         {selectedItem && (
           <div className="bg-white rounded-2xl border-2 border-emerald-600 p-6 shadow-md space-y-4">
             <div className="flex justify-between items-center">
               <h2 className="text-base font-extrabold text-slate-900">
-                Validasi Timbangan Fisik — {selectedItem.profiles?.nama || 'Nasabah'}
+                Validasi Timbangan Fisik — {selectedItem.nama_nasabah}
               </h2>
               <button
                 onClick={() => setSelectedItem(null)}
@@ -140,9 +196,6 @@ export default function BankSampahDashboard() {
                 Batal
               </button>
             </div>
-            <p className="text-xs text-slate-500">
-              Estimasi berat dari pemindaian AI: <strong>{selectedItem.total_estimasi_berat.toLocaleString('id-ID')} gram</strong>. Masukkan berat fisik hasil timbangan aktual di lokasi.
-            </p>
             <form onSubmit={handleKonfirmasiTimbangan} className="flex flex-col sm:flex-row gap-3 items-end">
               <div className="flex-1 w-full">
                 <label className="block text-xs font-bold text-slate-700 mb-1">
@@ -154,7 +207,7 @@ export default function BankSampahDashboard() {
                   required
                   value={beratAktual}
                   onChange={(e) => setBeratAktual(Number(e.target.value))}
-                  className="w-full px-3.5 py-2.5 text-sm rounded-xl border border-slate-300 focus:outline-none focus:border-emerald-600"
+                  className="w-full px-3.5 py-2.5 text-sm rounded-xl border border-slate-300"
                 />
               </div>
               <div className="w-full sm:w-auto px-4 py-2.5 rounded-xl bg-emerald-50 border border-emerald-200 text-xs">
@@ -167,17 +220,16 @@ export default function BankSampahDashboard() {
                 type="submit"
                 className="w-full sm:w-auto px-5 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold rounded-xl transition cursor-pointer"
               >
-                Simpan &amp; Konfirmasi Penerimaan
+                Simpan &amp; Konfirmasi
               </button>
             </form>
           </div>
         )}
 
-        {/* Tabel Antrean Setoran */}
         <div className="bg-white rounded-2xl border border-slate-200 overflow-hidden">
           <div className="p-5 border-b border-slate-100">
             <h2 className="text-base font-extrabold text-slate-900">
-              Antrean Penjemputan &amp; Penimbangan Sampah
+              Antrean Penjemputan &amp; Setor Mandiri Unit Anda
             </h2>
           </div>
 
@@ -185,14 +237,14 @@ export default function BankSampahDashboard() {
             <div className="p-6 text-xs text-slate-500">Memuat antrean...</div>
           ) : antrean.length === 0 ? (
             <div className="p-8 text-center text-xs text-slate-500">
-              Belum ada pengajuan penjemputan atau penyerahan sampah.
+              Belum ada permintaan penjemputan atau setoran untuk unit Anda.
             </div>
           ) : (
             <div className="overflow-x-auto">
               <table className="w-full text-left text-xs">
                 <thead className="bg-slate-50 text-slate-600 border-b border-slate-200">
                   <tr>
-                    <th className="py-3.5 px-5 font-bold">Nama Nasabah</th>
+                    <th className="py-3.5 px-5 font-bold">Nasabah</th>
                     <th className="py-3.5 px-5 font-bold">Metode</th>
                     <th className="py-3.5 px-5 font-bold">Estimasi AI</th>
                     <th className="py-3.5 px-5 font-bold">Status</th>
@@ -202,11 +254,9 @@ export default function BankSampahDashboard() {
                 <tbody className="divide-y divide-slate-100">
                   {antrean.map((item) => (
                     <tr key={item.id} className="hover:bg-slate-50/70">
-                      <td className="py-3.5 px-5 font-bold text-slate-900">
-                        {item.profiles?.nama || item.user_id.slice(0, 8)}
-                      </td>
+                      <td className="py-3.5 px-5 font-bold text-slate-900">{item.nama_nasabah}</td>
                       <td className="py-3.5 px-5 uppercase font-semibold text-slate-600">
-                        {item.metode_penyerahan?.replace('_', ' ') || 'Menunggu'}
+                        {item.metode_penyerahan?.replace('_', ' ')}
                       </td>
                       <td className="py-3.5 px-5">
                         {item.total_estimasi_berat.toLocaleString('id-ID')} gram
@@ -216,15 +266,26 @@ export default function BankSampahDashboard() {
                           className={`px-2.5 py-1 rounded-md font-bold uppercase text-[10px] ${
                             item.status === 'terkonfirmasi'
                               ? 'bg-emerald-100 text-emerald-700'
+                              : item.bank_sampah_id === null
+                              ? 'bg-sky-100 text-sky-700'
                               : 'bg-amber-100 text-amber-800'
                           }`}
                         >
-                          {item.status.replace('_', ' ')}
+                          {item.bank_sampah_id === null
+                            ? 'Terbuka (Belum Diambil)'
+                            : item.status.replace('_', ' ')}
                         </span>
                       </td>
                       <td className="py-3.5 px-5 text-right">
                         {item.status === 'terkonfirmasi' ? (
                           <span className="text-emerald-600 font-semibold">Sudah Dikonfirmasi</span>
+                        ) : item.bank_sampah_id === null ? (
+                          <button
+                            onClick={() => handleAmbilOrder(item)}
+                            className="px-3.5 py-1.5 bg-sky-600 hover:bg-sky-700 text-white font-bold rounded-lg transition cursor-pointer"
+                          >
+                            Ambil Order Jemput
+                          </button>
                         ) : (
                           <button
                             onClick={() => {

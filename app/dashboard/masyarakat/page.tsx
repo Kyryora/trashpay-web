@@ -19,10 +19,16 @@ interface Profile {
 
 interface Bulking {
   id: string;
+  bank_sampah_id: string | null;
   total_estimasi_berat: number;
   target_berat: number;
   metode_penyerahan: string | null;
   status: string;
+}
+
+interface BankSampahOption {
+  id: string;
+  nama: string;
 }
 
 interface Voucher {
@@ -52,6 +58,8 @@ export default function MasyarakatDashboard() {
   const [activeTab, setActiveTab] = useState<'bulking' | 'lokasi' | 'reward' | 'riwayat'>('bulking');
   const [profile, setProfile] = useState<Profile | null>(null);
   const [bulking, setBulking] = useState<Bulking | null>(null);
+  const [daftarBankSampah, setDaftarBankSampah] = useState<BankSampahOption[]>([]);
+  const [bankTerpilih, setBankTerpilih] = useState<string>('semua');
   const [vouchers, setVouchers] = useState<Voucher[]>([]);
   const [riwayatCair, setRiwayatCair] = useState<Pencairan[]>([]);
   const [logs, setLogs] = useState<LogPoin[]>([]);
@@ -82,12 +90,26 @@ export default function MasyarakatDashboard() {
     const { data: prof } = await supabase.from('profiles').select('*').eq('id', uid).single();
     if (prof) setProfile(prof);
 
+    // Ambil daftar unit Bank Sampah yang terdaftar
+    const { data: listBank } = await supabase
+      .from('profiles')
+      .select('id, nama')
+      .eq('role', 'bank_sampah');
+    if (listBank) setDaftarBankSampah(listBank);
+
     // Ambil wadah bulking aktif
     let { data: activeBulk } = await supabase
       .from('wadah_bulking')
       .select('*')
       .eq('user_id', uid)
-      .in('status', ['mengumpulkan', 'siap_diserahkan', 'dalam_penyerahan', 'terkonfirmasi'])
+      .in('status', [
+        'mengumpulkan',
+        'siap_diserahkan',
+        'menunggu_penjemputan',
+        'sedang_dijemput',
+        'dalam_penyerahan',
+        'terkonfirmasi',
+      ])
       .order('id', { ascending: false })
       .limit(1)
       .maybeSingle();
@@ -132,6 +154,43 @@ export default function MasyarakatDashboard() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  const compressImage = (file: File): Promise<Blob> => {
+    return new Promise((resolve, reject) => {
+      const img = new Image();
+      img.src = URL.createObjectURL(file);
+      img.onload = () => {
+        const canvas = document.createElement('canvas');
+        const MAX_SIZE = 800;
+        let width = img.width;
+        let height = img.height;
+
+        if (width > height && width > MAX_SIZE) {
+          height = Math.round((height * MAX_SIZE) / width);
+          width = MAX_SIZE;
+        } else if (height > MAX_SIZE) {
+          width = Math.round((width * MAX_SIZE) / height);
+          height = MAX_SIZE;
+        }
+
+        canvas.width = width;
+        canvas.height = height;
+        const ctx = canvas.getContext('2d');
+        ctx?.drawImage(img, 0, 0, width, height);
+        URL.revokeObjectURL(img.src);
+
+        canvas.toBlob(
+          (blob) => {
+            if (blob) resolve(blob);
+            else reject(new Error('Gagal memproses ukuran gambar.'));
+          },
+          'image/jpeg',
+          0.75
+        );
+      };
+      img.onerror = () => reject(new Error('File gambar tidak dapat dibaca.'));
+    });
+  };
+
   // FR-01, FR-02, FR-11, FR-12: Pemindaian Foto Sampah ke AI & Akumulasi Bulking
   const handleUploadFoto = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -141,8 +200,9 @@ export default function MasyarakatDashboard() {
     setNotif(null);
 
     try {
+      const compressedBlob = await compressImage(file);
       const formData = new FormData();
-      formData.append('file', file);
+      formData.append('file', compressedBlob, 'sampah.jpg');
 
       const res = await fetch('/api/scan-sampah', { method: 'POST', body: formData });
       const data = await res.json();
@@ -170,23 +230,45 @@ export default function MasyarakatDashboard() {
       setNotif({ type: 'err', text: msg });
     } finally {
       setScanning(false);
+      e.target.value = '';
     }
   };
 
-  // FR-03 & FR-08: Pilih Metode Penyerahan (Dijemput / Antar Sendiri)
+  // FR-03 & FR-08: Pilih Metode Penyerahan & Tujuan Bank Sampah
   const handleAjukanPenyerahan = async (metode: 'dijemput' | 'antar_sendiri') => {
     if (!bulking) return;
+
+    if (metode === 'antar_sendiri' && bankTerpilih === 'semua') {
+      setNotif({
+        type: 'err',
+        text: 'Untuk Antar Sendiri, silakan pilih unit Bank Sampah tujuan terlebih dahulu.',
+      });
+      return;
+    }
+
+    const targetBankId = bankTerpilih === 'semua' ? null : bankTerpilih;
+    const statusBaru =
+      metode === 'antar_sendiri'
+        ? 'dalam_penyerahan'
+        : targetBankId
+        ? 'sedang_dijemput'
+        : 'menunggu_penjemputan';
+
     await supabase
       .from('wadah_bulking')
-      .update({ metode_penyerahan: metode, status: 'dalam_penyerahan' })
+      .update({
+        metode_penyerahan: metode,
+        bank_sampah_id: targetBankId,
+        status: statusBaru,
+      })
       .eq('id', bulking.id);
 
     setNotif({
       type: 'ok',
       text:
-        metode === 'dijemput'
-          ? 'Permintaan penjemputan armada berhasil dikirim ke Bank Sampah!'
-          : 'Silakan antar wadah sampah Anda ke unit Bank Sampah terdekat pada tab Lokasi.',
+        metode === 'antar_sendiri'
+          ? 'Jadwal antar mandiri tercatat! Silakan antarkan ke Bank Sampah tujuan.'
+          : 'Permintaan penjemputan berhasil dikirim! Menunggu konfirmasi armada Bank Sampah.',
     });
     await loadData();
   };
@@ -269,6 +351,12 @@ export default function MasyarakatDashboard() {
   const beratSekarang = bulking?.total_estimasi_berat ?? 0;
   const targetBerat = bulking?.target_berat ?? 3000;
   const persenBulking = Math.min(100, Math.round((beratSekarang / targetBerat) * 100));
+  const sedangDiproses = [
+    'menunggu_penjemputan',
+    'sedang_dijemput',
+    'dalam_penyerahan',
+    'terkonfirmasi',
+  ].includes(bulking?.status || '');
 
   return (
     <div className="min-h-screen bg-slate-50 text-slate-800">
@@ -309,7 +397,8 @@ export default function MasyarakatDashboard() {
               Selamat Datang, {profile?.nama}
             </p>
             <h1 className="text-2xl sm:text-3xl font-extrabold mt-1">
-              {(profile?.saldo_poin ?? 0).toLocaleString('id-ID')} <span className="text-base font-medium text-emerald-100">Poin Reward</span>
+              {(profile?.saldo_poin ?? 0).toLocaleString('id-ID')}{' '}
+              <span className="text-base font-medium text-emerald-100">Poin Reward</span>
             </h1>
             <p className="text-xs text-emerald-100/90 mt-1">
               Setara Rp {(profile?.saldo_poin ?? 0).toLocaleString('id-ID')} saldo E-Wallet setelah verifikasi.
@@ -382,7 +471,7 @@ export default function MasyarakatDashboard() {
                   type="file"
                   accept="image/*"
                   onChange={handleUploadFoto}
-                  disabled={scanning || bulking?.status === 'dalam_penyerahan'}
+                  disabled={scanning || sedangDiproses}
                   className="hidden"
                 />
                 <div className="w-11 h-11 rounded-full bg-emerald-100 text-emerald-700 mx-auto flex items-center justify-center font-bold mb-2">
@@ -415,7 +504,7 @@ export default function MasyarakatDashboard() {
               )}
             </div>
 
-            {/* Kartu Progress Bulking & Penyerahan */}
+            {/* Kartu Progress Bulking & Penyerahan (POSISI KODE YANG DITANYAKAN ADA DI BAWAH INI) */}
             <div className="md:col-span-6 bg-white rounded-2xl border border-slate-200 p-6 flex flex-col justify-between space-y-5">
               <div className="space-y-4">
                 <div className="flex items-center justify-between">
@@ -444,36 +533,67 @@ export default function MasyarakatDashboard() {
 
                 <p className="text-xs text-slate-500 leading-relaxed">
                   {beratSekarang >= targetBerat
-                    ? 'Target minimum bulking telah tercapai! Pilih metode penyerahan sampah ke Bank Sampah di bawah ini.'
+                    ? 'Target minimum bulking telah tercapai! Pilih unit Bank Sampah tujuan dan metode penyerahan di bawah ini.'
                     : `Kumpulkan ${(targetBerat - beratSekarang).toLocaleString('id-ID')} gram lagi untuk mengaktifkan layanan penjemputan atau setor mandiri.`}
                 </p>
               </div>
 
-              {bulking?.status === 'dalam_penyerahan' || bulking?.status === 'terkonfirmasi' ? (
-                <div className="p-4 rounded-xl bg-sky-50 border border-sky-200 text-xs text-sky-900 space-y-1">
-                  <p className="font-bold">Wadah Sedang Diproses Bank Sampah</p>
+              {sedangDiproses ? (
+                <div className="p-4 rounded-xl bg-sky-50 border border-sky-200 text-xs text-sky-900 space-y-1.5">
+                  <p className="font-bold">
+                    Status Penyerahan: {bulking?.status?.replace('_', ' ').toUpperCase()}
+                  </p>
                   <p>
-                    Metode: <strong className="uppercase">{bulking.metode_penyerahan?.replace('_', ' ')}</strong> — Menunggu konfirmasi timbangan fisik dan persetujuan poin Admin (BR-01).
+                    Metode: <strong className="uppercase">{bulking?.metode_penyerahan?.replace('_', ' ')}</strong>
+                  </p>
+                  <p>
+                    Unit Bank Sampah:{' '}
+                    <strong>
+                      {bulking?.bank_sampah_id
+                        ? daftarBankSampah.find((b) => b.id === bulking.bank_sampah_id)?.nama || 'Mitra Terdaftar'
+                        : 'Mencari armada Bank Sampah terdekat...'}
+                    </strong>
                   </p>
                 </div>
               ) : (
-                <div className="grid grid-cols-2 gap-3 pt-2">
-                  <button
-                    type="button"
-                    disabled={beratSekarang < targetBerat}
-                    onClick={() => handleAjukanPenyerahan('dijemput')}
-                    className="py-2.5 px-3 bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-200 disabled:text-slate-400 text-white text-xs font-bold rounded-xl transition cursor-pointer"
-                  >
-                    Minta Dijemput Armada
-                  </button>
-                  <button
-                    type="button"
-                    disabled={beratSekarang < targetBerat}
-                    onClick={() => handleAjukanPenyerahan('antar_sendiri')}
-                    className="py-2.5 px-3 bg-amber-400 hover:bg-amber-300 disabled:bg-slate-200 disabled:text-slate-400 text-slate-900 text-xs font-bold rounded-xl transition cursor-pointer"
-                  >
-                    Antar Sendiri
-                  </button>
+                <div className="space-y-3 pt-2">
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 mb-1">
+                      Pilih Unit Bank Sampah Tujuan
+                    </label>
+                    <select
+                      value={bankTerpilih}
+                      onChange={(e) => setBankTerpilih(e.target.value)}
+                      disabled={beratSekarang < targetBerat}
+                      className="w-full px-3 py-2 text-xs rounded-xl border border-slate-300 bg-white disabled:bg-slate-100"
+                    >
+                      <option value="semua">Semua Bank Sampah Terdekat (Khusus Jemput)</option>
+                      {daftarBankSampah.map((bank) => (
+                        <option key={bank.id} value={bank.id}>
+                          {bank.nama}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-3">
+                    <button
+                      type="button"
+                      disabled={beratSekarang < targetBerat}
+                      onClick={() => handleAjukanPenyerahan('dijemput')}
+                      className="py-2.5 px-3 bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-200 disabled:text-slate-400 text-white text-xs font-bold rounded-xl transition cursor-pointer"
+                    >
+                      Minta Dijemput Armada
+                    </button>
+                    <button
+                      type="button"
+                      disabled={beratSekarang < targetBerat}
+                      onClick={() => handleAjukanPenyerahan('antar_sendiri')}
+                      className="py-2.5 px-3 bg-amber-400 hover:bg-amber-300 disabled:bg-slate-200 disabled:text-slate-400 text-slate-900 text-xs font-bold rounded-xl transition cursor-pointer"
+                    >
+                      Antar Sendiri
+                    </button>
+                  </div>
                 </div>
               )}
             </div>
@@ -556,7 +676,10 @@ export default function MasyarakatDashboard() {
                   <p className="text-xs text-slate-400">Belum ada pengajuan pencairan.</p>
                 ) : (
                   riwayatCair.map((c) => (
-                    <div key={c.id} className="p-3 rounded-xl bg-slate-50 border border-slate-200 text-xs flex justify-between items-center">
+                    <div
+                      key={c.id}
+                      className="p-3 rounded-xl bg-slate-50 border border-slate-200 text-xs flex justify-between items-center"
+                    >
                       <div>
                         <p className="font-bold text-slate-800">{c.nomor_ewallet}</p>
                         <p className="text-slate-500">{c.nominal_poin.toLocaleString('id-ID')} Poin</p>
@@ -646,7 +769,10 @@ export default function MasyarakatDashboard() {
                         l.jumlah_poin > 0 ? 'text-emerald-600' : 'text-rose-600'
                       }`}
                     >
-                      {l.jumlah_poin > 0 ? `+${l.jumlah_poin.toLocaleString('id-ID')}` : l.jumlah_poin.toLocaleString('id-ID')} Poin
+                      {l.jumlah_poin > 0
+                        ? `+${l.jumlah_poin.toLocaleString('id-ID')}`
+                        : l.jumlah_poin.toLocaleString('id-ID')}{' '}
+                      Poin
                     </span>
                   </div>
                 ))}
