@@ -13,6 +13,9 @@ const PetaBankSampah = dynamic(() => import('../../../components/PetaBankSampah'
 interface Profile {
   id: string;
   nama: string;
+  alamat?: string | null;
+  latitude?: number | null;
+  longitude?: number | null;
   saldo_poin: number;
   status_verifikasi: boolean;
 }
@@ -40,6 +43,7 @@ interface Voucher {
 
 interface Pencairan {
   id: string;
+  provider_ewallet?: string;
   nominal_poin: number;
   nomor_ewallet: string;
   status: string;
@@ -57,6 +61,10 @@ export default function MasyarakatDashboard() {
   const router = useRouter();
   const [activeTab, setActiveTab] = useState<'bulking' | 'lokasi' | 'reward' | 'riwayat'>('bulking');
   const [profile, setProfile] = useState<Profile | null>(null);
+  const [alamat, setAlamat] = useState('');
+  const [koordinat, setKoordinat] = useState<{ lat: number; lng: number } | null>(null);
+  const [detectingLoc, setDetectingLoc] = useState(false);
+
   const [bulking, setBulking] = useState<Bulking | null>(null);
   const [daftarBankSampah, setDaftarBankSampah] = useState<BankSampahOption[]>([]);
   const [bankTerpilih, setBankTerpilih] = useState<string>('semua');
@@ -88,7 +96,13 @@ export default function MasyarakatDashboard() {
 
     const uid = authData.user.id;
     const { data: prof } = await supabase.from('profiles').select('*').eq('id', uid).single();
-    if (prof) setProfile(prof);
+    if (prof) {
+      setProfile(prof);
+      setAlamat(prof.alamat || '');
+      if (prof.latitude && prof.longitude) {
+        setKoordinat({ lat: prof.latitude, lng: prof.longitude });
+      }
+    }
 
     // Ambil daftar unit Bank Sampah yang terdaftar
     const { data: listBank } = await supabase
@@ -154,6 +168,7 @@ export default function MasyarakatDashboard() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  // Kompresi gambar di browser agar proses AI cepat
   const compressImage = (file: File): Promise<Blob> => {
     return new Promise((resolve, reject) => {
       const img = new Image();
@@ -204,7 +219,11 @@ export default function MasyarakatDashboard() {
       const formData = new FormData();
       formData.append('file', compressedBlob, 'sampah.jpg');
 
-      const res = await fetch('/api/scan-sampah', { method: 'POST', body: formData });
+      const res = await fetch('/api/scan-sampah', {
+        method: 'POST',
+        body: formData,
+        signal: AbortSignal.timeout(20000),
+      });
       const data = await res.json();
 
       if (!res.ok || data.error) {
@@ -234,9 +253,104 @@ export default function MasyarakatDashboard() {
     }
   };
 
+  // Deteksi Titik GPS Otomatis + Isi Alamat via OpenStreetMap (Tanpa Google Maps API)
+  const handleDeteksiLokasiOtomatis = () => {
+    if (!navigator.geolocation) {
+      setNotif({ type: 'err', text: 'Browser Anda tidak mendukung deteksi lokasi GPS.' });
+      return;
+    }
+
+    setDetectingLoc(true);
+    setNotif(null);
+
+    navigator.geolocation.getCurrentPosition(
+      async (pos) => {
+        const lat = Number(pos.coords.latitude.toFixed(6));
+        const lng = Number(pos.coords.longitude.toFixed(6));
+        setKoordinat({ lat, lng });
+
+        try {
+          const geoRes = await fetch(
+            `https://api.bigdatacloud.net/data/reverse-geocode-client?latitude=${lat}&longitude=${lng}&localityLanguage=id`
+          );
+          const geoData = await geoRes.json();
+          const bagianAlamat = [
+            geoData?.locality,
+            geoData?.city,
+            geoData?.principalSubdivision,
+            geoData?.countryName,
+          ].filter(Boolean);
+
+          const alamatOtomatis =
+            bagianAlamat.length > 0
+              ? `${bagianAlamat.join(', ')} (${lat}, ${lng})`
+              : `Koordinat GPS: ${lat}, ${lng}`;
+
+          setAlamat(alamatOtomatis);
+
+          if (profile) {
+            await supabase
+              .from('profiles')
+              .update({ alamat: alamatOtomatis, latitude: lat, longitude: lng })
+              .eq('id', profile.id);
+          }
+
+          setNotif({
+            type: 'ok',
+            text: `Titik lokasi GPS (${lat}, ${lng}) berhasil dikunci! Silakan tambahkan detail nomor rumah/patokan jika perlu.`,
+          });
+        } catch {
+          const fallbackAlamat = `Koordinat GPS: ${lat}, ${lng}`;
+          if (!alamat) setAlamat(fallbackAlamat);
+          setNotif({
+            type: 'ok',
+            text: `Titik GPS (${lat}, ${lng}) terkunci. Silakan lengkapi detail nama jalan/patokan rumah.`,
+          });
+        } finally {
+          setDetectingLoc(false);
+        }
+      },
+      (err) => {
+        setDetectingLoc(false);
+        const pesan =
+          err.code === 1
+            ? 'Izin akses lokasi ditolak browser. Aktifkan izin Location pada ikon gembok di bilah alamat browser.'
+            : 'Gagal mendeteksi sinyal GPS. Pastikan GPS/Location perangkat aktif.';
+        setNotif({ type: 'err', text: pesan });
+      },
+      { enableHighAccuracy: true, timeout: 10000 }
+    );
+  };
+
+  const handleSimpanLokasiManual = async () => {
+    if (!profile) return;
+    const { error } = await supabase
+      .from('profiles')
+      .update({
+        alamat: alamat.trim(),
+        latitude: koordinat?.lat ?? null,
+        longitude: koordinat?.lng ?? null,
+      })
+      .eq('id', profile.id);
+
+    if (error) {
+      setNotif({ type: 'err', text: `Gagal menyimpan lokasi: ${error.message}` });
+    } else {
+      setNotif({ type: 'ok', text: 'Alamat dan titik lokasi penjemputan berhasil disimpan!' });
+    }
+  };
+
   // FR-03 & FR-08: Pilih Metode Penyerahan & Tujuan Bank Sampah
   const handleAjukanPenyerahan = async (metode: 'dijemput' | 'antar_sendiri') => {
     if (!bulking) return;
+
+    if (metode === 'dijemput' && !alamat.trim()) {
+      setNotif({
+        type: 'err',
+        text: 'Klik "Deteksi Titik Otomatis (GPS)" atau isi alamat lengkap terlebih dahulu sebelum meminta jemput.',
+      });
+      return;
+    }
 
     if (metode === 'antar_sendiri' && bankTerpilih === 'semua') {
       setNotif({
@@ -244,6 +358,17 @@ export default function MasyarakatDashboard() {
         text: 'Untuk Antar Sendiri, silakan pilih unit Bank Sampah tujuan terlebih dahulu.',
       });
       return;
+    }
+
+    if (profile) {
+      await supabase
+        .from('profiles')
+        .update({
+          alamat: alamat.trim(),
+          latitude: koordinat?.lat ?? null,
+          longitude: koordinat?.lng ?? null,
+        })
+        .eq('id', profile.id);
     }
 
     const targetBankId = bankTerpilih === 'semua' ? null : bankTerpilih;
@@ -289,8 +414,9 @@ export default function MasyarakatDashboard() {
 
     const { error } = await supabase.from('pengajuan_pencairan').insert({
       user_id: profile.id,
+      provider_ewallet: providerEwallet,
+      nomor_ewallet: nomorTujuan.trim(),
       nominal_poin: nominalCair,
-      nomor_ewallet: `${providerEwallet} - ${nomorTujuan}`,
       status: 'pending',
     });
 
@@ -504,7 +630,7 @@ export default function MasyarakatDashboard() {
               )}
             </div>
 
-            {/* Kartu Progress Bulking & Penyerahan (POSISI KODE YANG DITANYAKAN ADA DI BAWAH INI) */}
+            {/* Kartu Progress Bulking, Titik Lokasi GPS & Penyerahan */}
             <div className="md:col-span-6 bg-white rounded-2xl border border-slate-200 p-6 flex flex-col justify-between space-y-5">
               <div className="space-y-4">
                 <div className="flex items-center justify-between">
@@ -533,9 +659,67 @@ export default function MasyarakatDashboard() {
 
                 <p className="text-xs text-slate-500 leading-relaxed">
                   {beratSekarang >= targetBerat
-                    ? 'Target minimum bulking telah tercapai! Pilih unit Bank Sampah tujuan dan metode penyerahan di bawah ini.'
+                    ? 'Target minimum bulking telah tercapai! Pastikan titik alamat penjemputan sudah sesuai lalu pilih metode penyerahan.'
                     : `Kumpulkan ${(targetBerat - beratSekarang).toLocaleString('id-ID')} gram lagi untuk mengaktifkan layanan penjemputan atau setor mandiri.`}
                 </p>
+
+                {/* Kotak Deteksi Titik Otomatis GPS & Alamat */}
+                <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <label className="text-xs font-bold text-slate-700">
+                      Titik &amp; Alamat Penjemputan
+                    </label>
+                    <button
+                      type="button"
+                      onClick={handleDeteksiLokasiOtomatis}
+                      disabled={detectingLoc}
+                      className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 disabled:bg-emerald-400 text-white text-[11px] font-bold rounded-lg transition cursor-pointer"
+                    >
+                      {detectingLoc ? 'Mendeteksi GPS...' : 'Deteksi Titik Otomatis (GPS)'}
+                    </button>
+                  </div>
+
+                  <div className="flex gap-2">
+                    <input
+                      type="text"
+                      value={alamat}
+                      onChange={(e) => setAlamat(e.target.value)}
+                      placeholder="Klik tombol GPS di atas atau ketik alamat lengkap..."
+                      className="flex-1 px-3 py-2 text-xs rounded-xl border border-slate-300 bg-white focus:outline-none focus:border-emerald-600"
+                    />
+                    <button
+                      type="button"
+                      onClick={handleSimpanLokasiManual}
+                      className="px-3.5 py-2 bg-slate-800 hover:bg-slate-700 text-white text-xs font-bold rounded-xl transition cursor-pointer shrink-0"
+                    >
+                      Simpan
+                    </button>
+                  </div>
+
+                  {koordinat && (
+                    <div className="space-y-1.5 pt-1">
+                      <div className="flex items-center justify-between text-[11px] text-slate-600">
+                        <span>
+                          Titik Terkunci: <strong>{koordinat.lat}, {koordinat.lng}</strong>
+                        </span>
+                        <a
+                          href={`https://www.google.com/maps?q=${koordinat.lat},${koordinat.lng}`}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="text-emerald-700 font-bold hover:underline"
+                        >
+                          Buka Peta Penuh &nearr;
+                        </a>
+                      </div>
+                      <iframe
+                        title="Pratinjau Titik Lokasi"
+                        className="w-full h-36 rounded-xl border border-slate-200"
+                        loading="lazy"
+                        src={`https://maps.google.com/maps?q=${koordinat.lat},${koordinat.lng}&hl=id&z=16&output=embed`}
+                      />
+                    </div>
+                  )}
+                </div>
               </div>
 
               {sedangDiproses ? (
@@ -620,7 +804,7 @@ export default function MasyarakatDashboard() {
                   Pencairan Saldo E-Wallet
                 </h2>
                 <p className="text-xs text-slate-500 mt-1">
-                  Minimum penukaran 10.000 poin. Dana dicairkan setelah validasi log oleh Admin.
+                  Minimum penukaran 10.000 poin. Dana dicairkan setelah divalidasi oleh Admin.
                 </p>
               </div>
 
@@ -681,7 +865,9 @@ export default function MasyarakatDashboard() {
                       className="p-3 rounded-xl bg-slate-50 border border-slate-200 text-xs flex justify-between items-center"
                     >
                       <div>
-                        <p className="font-bold text-slate-800">{c.nomor_ewallet}</p>
+                        <p className="font-bold text-slate-800">
+                          {c.provider_ewallet ? `${c.provider_ewallet} - ${c.nomor_ewallet}` : c.nomor_ewallet}
+                        </p>
                         <p className="text-slate-500">{c.nominal_poin.toLocaleString('id-ID')} Poin</p>
                         {c.alasan_penolakan && (
                           <p className="text-rose-600 mt-0.5">Alasan: {c.alasan_penolakan}</p>

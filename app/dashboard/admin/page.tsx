@@ -206,11 +206,11 @@ export default function AdminDashboard() {
         {/* Statistik Ringkas Admin */}
         <div className="grid sm:grid-cols-3 gap-4">
           <div className="bg-white p-5 rounded-2xl border border-slate-200">
-            <p className="text-xs font-semibold text-slate-500">Antrean Konversi Poin (BR-01)</p>
+            <p className="text-xs font-semibold text-slate-500">Antrean Konversi Poin</p>
             <p className="text-2xl font-extrabold text-emerald-600 mt-1">{pendingKonversi}</p>
           </div>
           <div className="bg-white p-5 rounded-2xl border border-slate-200">
-            <p className="text-xs font-semibold text-slate-500">Pengajuan Cair Pending (BR-02)</p>
+            <p className="text-xs font-semibold text-slate-500">Pengajuan Cair Pending</p>
             <p className="text-2xl font-extrabold text-amber-600 mt-1">{pendingCair}</p>
           </div>
           <div className="bg-white p-5 rounded-2xl border border-slate-200">
@@ -233,8 +233,8 @@ export default function AdminDashboard() {
         {/* Tab Navigasi Admin */}
         <div className="flex gap-2 border-b border-slate-200 overflow-x-auto">
           {[
-            { id: 'konversi', label: '1. Konversi Pendapatan ke Poin (BR-01)' },
-            { id: 'pencairan', label: '2. Validasi Pencairan E-Wallet (BR-02)' },
+            { id: 'konversi', label: '1. Konversi Pendapatan ke Poin' },
+            { id: 'pencairan', label: '2. Validasi Pencairan E-Wallet' },
             { id: 'voucher', label: '3. Kelola Katalog Voucher' },
           ].map((t) => (
             <button
@@ -256,7 +256,7 @@ export default function AdminDashboard() {
           <div className="bg-white rounded-2xl border border-slate-200 overflow-hidden">
             <div className="p-5 border-b border-slate-100">
               <h2 className="text-base font-extrabold text-slate-900">
-                Laporan Penimbangan Terkonfirmasi Bank Sampah (FR-05 &amp; FR-10)
+                Laporan Penimbangan Terkonfirmasi Bank Sampah
               </h2>
             </div>
             {transaksiList.length === 0 ? (
@@ -323,7 +323,7 @@ export default function AdminDashboard() {
             <div className="bg-white rounded-2xl border border-slate-200 overflow-hidden">
               <div className="p-5 border-b border-slate-100">
                 <h2 className="text-base font-extrabold text-slate-900">
-                  Verifikasi Pencairan Reward E-Wallet (FR-06 &amp; BR-02)
+                  Verifikasi Pencairan Reward E-Wallet
                 </h2>
               </div>
 
@@ -431,7 +431,7 @@ export default function AdminDashboard() {
         {tab === 'voucher' && (
           <div className="max-w-lg bg-white rounded-2xl border border-slate-200 p-6 space-y-4">
             <h2 className="text-base font-extrabold text-slate-900">
-              Tambah Item Katalog Voucher (FR-14)
+              Tambah Item Katalog Voucher
             </h2>
             <form onSubmit={handleTambahVoucher} className="space-y-3.5">
               <div>

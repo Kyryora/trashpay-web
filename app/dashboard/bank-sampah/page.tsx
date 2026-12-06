@@ -10,6 +10,9 @@ interface BulkingQueue {
   user_id: string;
   bank_sampah_id: string | null;
   nama_nasabah: string;
+  alamat_nasabah: string;
+  latitude: number | null;
+  longitude: number | null;
   total_estimasi_berat: number;
   metode_penyerahan: string | null;
   status: string;
@@ -35,10 +38,12 @@ export default function BankSampahDashboard() {
     const currentBankId = authData.user.id;
     setBankId(currentBankId);
 
-    // Ambil semua profil untuk memetakan nama Bank Sampah & nama Nasabah
-    const { data: allProfiles } = await supabase.from('profiles').select('id, nama');
-    const profileMap = new Map((allProfiles || []).map((p) => [p.id, p.nama]));
-    setNamaBank(profileMap.get(currentBankId) || 'Unit Bank Sampah');
+    // Ambil semua profil untuk memetakan nama Bank Sampah, nama Nasabah, alamat, & koordinat GPS
+    const { data: allProfiles } = await supabase
+      .from('profiles')
+      .select('id, nama, alamat, latitude, longitude');
+    const profileMap = new Map((allProfiles || []).map((p) => [p.id, p]));
+    setNamaBank(profileMap.get(currentBankId)?.nama || 'Unit Bank Sampah');
 
     // Ambil antrean yang belum diklaim (bank_sampah_id IS NULL) ATAU milik unit Bank Sampah ini
     const { data: bulkData } = await supabase
@@ -54,10 +59,16 @@ export default function BankSampahDashboard() {
       .order('id', { ascending: false });
 
     if (bulkData) {
-      const mapped = bulkData.map((row) => ({
-        ...row,
-        nama_nasabah: profileMap.get(row.user_id) || 'Nasabah',
-      }));
+      const mapped = bulkData.map((row) => {
+        const prof = profileMap.get(row.user_id);
+        return {
+          ...row,
+          nama_nasabah: prof?.nama || 'Nasabah',
+          alamat_nasabah: prof?.alamat || 'Alamat belum diisi',
+          latitude: prof?.latitude ?? null,
+          longitude: prof?.longitude ?? null,
+        };
+      });
       setAntrean(mapped);
     }
     setLoading(false);
@@ -244,7 +255,7 @@ export default function BankSampahDashboard() {
               <table className="w-full text-left text-xs">
                 <thead className="bg-slate-50 text-slate-600 border-b border-slate-200">
                   <tr>
-                    <th className="py-3.5 px-5 font-bold">Nasabah</th>
+                    <th className="py-3.5 px-5 font-bold">Nasabah &amp; Lokasi Jemput</th>
                     <th className="py-3.5 px-5 font-bold">Metode</th>
                     <th className="py-3.5 px-5 font-bold">Estimasi AI</th>
                     <th className="py-3.5 px-5 font-bold">Status</th>
@@ -254,7 +265,22 @@ export default function BankSampahDashboard() {
                 <tbody className="divide-y divide-slate-100">
                   {antrean.map((item) => (
                     <tr key={item.id} className="hover:bg-slate-50/70">
-                      <td className="py-3.5 px-5 font-bold text-slate-900">{item.nama_nasabah}</td>
+                      <td className="py-3.5 px-5 max-w-xs">
+                        <p className="font-bold text-slate-900">{item.nama_nasabah}</p>
+                        <p className="text-[11px] text-slate-500 mt-0.5 line-clamp-2">
+                          {item.alamat_nasabah}
+                        </p>
+                        {item.latitude && item.longitude && (
+                          <a
+                            href={`https://www.google.com/maps?q=${item.latitude},${item.longitude}`}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="inline-block mt-1 text-[11px] font-bold text-sky-600 hover:underline"
+                          >
+                            Lihat Titik Peta ({item.latitude}, {item.longitude}) &nearr;
+                          </a>
+                        )}
+                      </td>
                       <td className="py-3.5 px-5 uppercase font-semibold text-slate-600">
                         {item.metode_penyerahan?.replace('_', ' ')}
                       </td>
