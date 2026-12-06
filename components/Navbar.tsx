@@ -22,7 +22,7 @@ export default function Navbar() {
                 Trash<span className="text-emerald-600">Pay</span>
               </span>
               <p className="text-[10px] text-slate-500 -mt-1 font-medium">
-                e-Bank Sampah Digital
+                Bank Sampah Digital
               </p>
             </div>
           </Link>

@@ -372,9 +372,6 @@ export default function MasyarakatDashboard() {
                 <h2 className="text-base font-extrabold text-slate-900">
                   Pemindaian Sampah AI (3R)
                 </h2>
-                <span className="px-2.5 py-1 text-[11px] font-bold bg-emerald-50 text-emerald-700 rounded-md border border-emerald-200">
-                  FR-01 &amp; FR-02
-                </span>
               </div>
               <p className="text-xs text-slate-500 leading-relaxed">
                 Ambil atau unggah foto sampah terpilah. Sistem AI akan mengidentifikasi kategori 3R dan menambahkannya ke wadah <em>bulking</em> Anda.
@@ -423,7 +420,7 @@ export default function MasyarakatDashboard() {
               <div className="space-y-4">
                 <div className="flex items-center justify-between">
                   <h2 className="text-base font-extrabold text-slate-900">
-                    Status Wadah Bulking (FR-12)
+                    Status Wadah Bulking
                   </h2>
                   <span className="px-2.5 py-1 text-[11px] font-bold uppercase rounded-md bg-amber-100 text-amber-800">
                     {bulking?.status?.replace('_', ' ')}
@@ -487,7 +484,7 @@ export default function MasyarakatDashboard() {
         {activeTab === 'lokasi' && (
           <div className="bg-white rounded-2xl border border-slate-200 p-6 space-y-4">
             <h2 className="text-base font-extrabold text-slate-900">
-              Peta Unit Bank Sampah Terdekat (FR-13)
+              Peta Unit Bank Sampah Terdekat
             </h2>
             <PetaBankSampah />
           </div>
@@ -500,10 +497,10 @@ export default function MasyarakatDashboard() {
             <div className="lg:col-span-5 bg-white rounded-2xl border border-slate-200 p-6 space-y-5">
               <div>
                 <h2 className="text-base font-extrabold text-slate-900">
-                  Pencairan Saldo E-Wallet (FR-07)
+                  Pencairan Saldo E-Wallet
                 </h2>
                 <p className="text-xs text-slate-500 mt-1">
-                  Minimum penukaran 10.000 poin. Dana dicairkan setelah validasi log oleh Admin (BR-02).
+                  Minimum penukaran 10.000 poin. Dana dicairkan setelah validasi log oleh Admin.
                 </p>
               </div>
 
@@ -588,7 +585,7 @@ export default function MasyarakatDashboard() {
             <div className="lg:col-span-7 bg-white rounded-2xl border border-slate-200 p-6 space-y-4">
               <div>
                 <h2 className="text-base font-extrabold text-slate-900">
-                  Katalog Voucher Digital (FR-14)
+                  Katalog Voucher Digital
                 </h2>
                 <p className="text-xs text-slate-500 mt-1">
                   Penukaran voucher langsung memotong poin dan menerbitkan kode voucher secara instan.

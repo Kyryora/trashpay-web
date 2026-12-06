@@ -298,7 +298,7 @@ export default function HomePage() {
               <div>
                 <h3 className="text-lg font-bold text-slate-900">Layanan Helpdesk TrashPay</h3>
                 <p className="text-xs text-slate-500 mt-1">
-                  Jam Operasional: Senin – Sabtu, 08.00 – 16.00 WIB
+                  Jam Operasional: Senin – Sabtu, 08.00 – 18.00 WIB
                 </p>
               </div>
 
@@ -355,6 +355,7 @@ export default function HomePage() {
                       <option>Jadwal Penjemputan Armada</option>
                       <option>Pencairan Reward E-Wallet</option>
                       <option>Pemindaian AI &amp; Akun Nasabah</option>
+                      <option>Lainnya</option>
                     </select>
                   </div>
                   <div>
@@ -412,7 +413,7 @@ export default function HomePage() {
           </div>
         </div>
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 mt-8 pt-6 border-t border-slate-800 text-center text-xs text-slate-500">
-          &copy; 2026 TrashPay — Proyek Perancangan &amp; Pemodelan Perangkat Lunak.
+          &copy; 2026 TrashPay - Bank Sampah Digital.
         </div>
       </footer>
     </div>

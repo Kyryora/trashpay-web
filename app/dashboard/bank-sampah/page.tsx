@@ -177,7 +177,7 @@ export default function BankSampahDashboard() {
         <div className="bg-white rounded-2xl border border-slate-200 overflow-hidden">
           <div className="p-5 border-b border-slate-100">
             <h2 className="text-base font-extrabold text-slate-900">
-              Antrean Penjemputan &amp; Penimbangan Sampah (FR-04 &amp; FR-09)
+              Antrean Penjemputan &amp; Penimbangan Sampah
             </h2>
           </div>
 
