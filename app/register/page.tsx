@@ -1,16 +1,16 @@
 'use client';
 
-import { useState } from 'react';
-import { useRouter } from 'next/navigation';
 import Link from 'next/link';
-import { supabase } from '@/lib/supabase';
+import { useRouter } from 'next/navigation';
+import { useState } from 'react';
+import { supabase } from '../../lib/supabase';
 
 export default function RegisterPage() {
   const router = useRouter();
   const [nama, setNama] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
-  const [role, setRole] = useState('masyarakat');
+  const [role, setRole] = useState<'masyarakat' | 'bank_sampah'>('masyarakat');
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
 
@@ -19,99 +19,196 @@ export default function RegisterPage() {
     setLoading(true);
     setErrorMsg('');
 
-    const { data, error } = await supabase.auth.signUp({ email, password });
+    try {
+      const { data, error } = await supabase.auth.signUp({
+        email,
+        password,
+        options: {
+          data: { nama, role },
+        },
+      });
 
-    if (error) {
-      setErrorMsg(error.message);
-      setLoading(false);
-      return;
-    }
+      if (error) throw error;
 
-    if (data.user) {
-      const { error: profileError } = await supabase.from('profiles').insert([
-        {
+      if (data.user) {
+        const { error: profileError } = await supabase.from('profiles').upsert({
           id: data.user.id,
           nama,
-          email,
           role,
           saldo_poin: 0,
-        },
-      ]);
+          status_verifikasi: true,
+        });
 
-      if (profileError) {
-        setErrorMsg(profileError.message);
-        setLoading(false);
-        return;
+        if (profileError) throw profileError;
+
+        router.push(role === 'bank_sampah' ? '/dashboard/bank-sampah' : '/dashboard/masyarakat');
       }
-
-      alert('Registrasi berhasil! Silakan login.');
-      router.push('/login');
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : 'Gagal mendaftarkan akun.';
+      setErrorMsg(message);
+    } finally {
+      setLoading(false);
     }
   };
 
   return (
-    <main className="min-h-screen bg-gray-50 flex items-center justify-center p-4">
-      <form onSubmit={handleRegister} className="w-full max-w-md bg-white p-8 rounded-xl shadow border">
-        <h1 className="text-2xl font-bold text-gray-900 mb-6">Daftar Akun TrashPay</h1>
-
-        {errorMsg && <p className="mb-4 p-3 bg-red-50 text-red-600 text-sm rounded">{errorMsg}</p>}
-
-        <label className="block text-sm font-medium text-gray-700 mb-1">Nama Lengkap</label>
-        <input
-          type="text"
-          required
-          value={nama}
-          onChange={(e) => setNama(e.target.value)}
-          className="w-full border rounded-lg p-2.5 mb-4 text-gray-900"
-          placeholder="Contoh: Rizky Wicaksono"
-        />
-
-        <label className="block text-sm font-medium text-gray-700 mb-1">Email</label>
-        <input
-          type="email"
-          required
-          value={email}
-          onChange={(e) => setEmail(e.target.value)}
-          className="w-full border rounded-lg p-2.5 mb-4 text-gray-900"
-          placeholder="nama@email.com"
-        />
-
-        <label className="block text-sm font-medium text-gray-700 mb-1">Password (min. 6 karakter)</label>
-        <input
-          type="password"
-          required
-          minLength={6}
-          value={password}
-          onChange={(e) => setPassword(e.target.value)}
-          className="w-full border rounded-lg p-2.5 mb-4 text-gray-900"
-        />
-
-        <label className="block text-sm font-medium text-gray-700 mb-1">Peran Pengguna (Untuk Pengujian)</label>
-        <select
-          value={role}
-          onChange={(e) => setRole(e.target.value)}
-          className="w-full border rounded-lg p-2.5 mb-6 text-gray-900 bg-white"
-        >
-          <option value="masyarakat">Masyarakat (Penyetor Sampah)</option>
-          <option value="bank_sampah">Petugas Bank Sampah</option>
-          <option value="admin">Admin TrashPay</option>
-        </select>
-
-        <button
-          type="submit"
-          disabled={loading}
-          className="w-full bg-emerald-600 text-white py-2.5 rounded-lg font-medium hover:bg-emerald-700 disabled:opacity-50"
-        >
-          {loading ? 'Memproses...' : 'Daftar Sekarang'}
-        </button>
-
-        <p className="text-sm text-gray-600 mt-4 text-center">
-          Sudah punya akun?{' '}
-          <Link href="/login" className="text-emerald-600 font-medium hover:underline">
-            Login di sini
+    <div className="min-h-screen bg-slate-50 flex flex-col lg:flex-row">
+      {/* Panel Kiri */}
+      <div className="lg:w-5/12 bg-linear-to-br from-emerald-800 via-emerald-700 to-teal-700 text-white p-8 lg:p-12 flex flex-col justify-between">
+        <div>
+          <Link href="/" className="inline-flex items-center gap-2.5">
+            <div className="w-9 h-9 rounded-lg bg-white/15 flex items-center justify-center font-bold">
+              <svg className="w-5 h-5" fill="none" stroke="currentColor" strokeWidth={2.2} viewBox="0 0 24 24">
+                <path strokeLinecap="round" strokeLinejoin="round" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
+              </svg>
+            </div>
+            <span className="text-xl font-extrabold tracking-tight">
+              Trash<span className="text-amber-300">Pay</span>
+            </span>
           </Link>
+
+          <div className="mt-12 space-y-4">
+            <span className="inline-block px-3 py-1 rounded-full bg-white/15 text-emerald-100 text-xs font-semibold">
+              PENDAFTARAN AKUN BARU
+            </span>
+            <h1 className="text-2xl sm:text-3xl font-extrabold leading-snug">
+              Bergabung dalam Gerakan Pilah Sampah Digital
+            </h1>
+            <ul className="space-y-2.5 text-sm text-emerald-100 pt-2">
+              <li className="flex items-center gap-2">
+                <span className="w-5 h-5 rounded-full bg-amber-400 text-slate-900 font-bold text-xs flex items-center justify-center">✓</span>
+                Pemindaian klasifikasi sampah 3R berbasis AI
+              </li>
+              <li className="flex items-center gap-2">
+                <span className="w-5 h-5 rounded-full bg-amber-400 text-slate-900 font-bold text-xs flex items-center justify-center">✓</span>
+                Pencatatan wadah bulking &amp; penjemputan terjadwal
+              </li>
+              <li className="flex items-center gap-2">
+                <span className="w-5 h-5 rounded-full bg-amber-400 text-slate-900 font-bold text-xs flex items-center justify-center">✓</span>
+                Konversi poin reward ke saldo E-Wallet &amp; Voucher
+              </li>
+            </ul>
+          </div>
+        </div>
+
+        <p className="hidden lg:block text-xs text-emerald-100/75">
+          &copy; 2026 TrashPay — e-Bank Sampah Digital.
         </p>
-      </form>
-    </main>
+      </div>
+
+      {/* Panel Kanan: Form Registrasi */}
+      <div className="flex-1 flex items-center justify-center p-6 sm:p-10">
+        <div className="w-full max-w-md bg-white rounded-2xl border border-slate-200 shadow-sm p-7 sm:p-8 space-y-5">
+          <div>
+            <Link href="/" className="text-xs font-semibold text-emerald-600 hover:underline">
+              &larr; Kembali ke Beranda
+            </Link>
+            <h2 className="text-2xl font-extrabold text-slate-900 mt-3">Buat Akun TrashPay</h2>
+            <p className="text-sm text-slate-500 mt-1">
+              Pilih peran Anda dan lengkapi data pendaftaran di bawah ini.
+            </p>
+          </div>
+
+          {errorMsg && (
+            <div className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-medium">
+              {errorMsg}
+            </div>
+          )}
+
+          <form onSubmit={handleRegister} className="space-y-4">
+            {/* Pilihan Peran */}
+            <div>
+              <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                Daftar Sebagai
+              </label>
+              <div className="grid grid-cols-2 gap-3">
+                <button
+                  type="button"
+                  onClick={() => setRole('masyarakat')}
+                  className={`p-3 rounded-xl border text-left transition cursor-pointer ${
+                    role === 'masyarakat'
+                      ? 'border-emerald-600 bg-emerald-50/70 ring-2 ring-emerald-600/15'
+                      : 'border-slate-200 hover:bg-slate-50'
+                  }`}
+                >
+                  <p className="text-xs font-extrabold text-slate-900">Masyarakat</p>
+                  <p className="text-[11px] text-slate-500 mt-0.5">Nasabah penyetor sampah</p>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setRole('bank_sampah')}
+                  className={`p-3 rounded-xl border text-left transition cursor-pointer ${
+                    role === 'bank_sampah'
+                      ? 'border-emerald-600 bg-emerald-50/70 ring-2 ring-emerald-600/15'
+                      : 'border-slate-200 hover:bg-slate-50'
+                  }`}
+                >
+                  <p className="text-xs font-extrabold text-slate-900">Bank Sampah</p>
+                  <p className="text-[11px] text-slate-500 mt-0.5">Unit pengelola &amp; penimbang</p>
+                </button>
+              </div>
+            </div>
+
+            <div>
+              <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                {role === 'bank_sampah' ? 'Nama Unit Bank Sampah' : 'Nama Lengkap'}
+              </label>
+              <input
+                type="text"
+                required
+                value={nama}
+                onChange={(e) => setNama(e.target.value)}
+                placeholder={role === 'bank_sampah' ? 'Contoh: Bank Sampah Melati Bersih' : 'Contoh: Rizky Wicaksono'}
+                className="w-full px-3.5 py-2.5 text-sm rounded-xl border border-slate-300 focus:outline-none focus:border-emerald-600"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                Alamat Email
+              </label>
+              <input
+                type="email"
+                required
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+                placeholder="nama@email.com"
+                className="w-full px-3.5 py-2.5 text-sm rounded-xl border border-slate-300 focus:outline-none focus:border-emerald-600"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                Kata Sandi (Minimal 6 Karakter)
+              </label>
+              <input
+                type="password"
+                required
+                minLength={6}
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                placeholder="Buat kata sandi"
+                className="w-full px-3.5 py-2.5 text-sm rounded-xl border border-slate-300 focus:outline-none focus:border-emerald-600"
+              />
+            </div>
+
+            <button
+              type="submit"
+              disabled={loading}
+              className="w-full py-3 bg-emerald-600 hover:bg-emerald-700 disabled:bg-emerald-400 text-white text-sm font-bold rounded-xl shadow-xs transition cursor-pointer"
+            >
+              {loading ? 'Mendaftarkan Akun...' : 'Daftar Sekarang'}
+            </button>
+          </form>
+
+          <p className="text-center text-xs text-slate-600 pt-2 border-t border-slate-100">
+            Sudah punya akun?{' '}
+            <Link href="/login" className="font-bold text-emerald-600 hover:underline">
+              Masuk di sini
+            </Link>
+          </p>
+        </div>
+      </div>
+    </div>
   );
 }

@@ -1,24 +1,75 @@
 'use client';
 
-import PetaBankSampah from '@/components/PetaBankSampah';
-import { useEffect, useState } from 'react';
+import dynamic from 'next/dynamic';
+import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { supabase } from '@/lib/supabase';
+import { useEffect, useState } from 'react';
+import { supabase } from '../../../lib/supabase';
+
+const PetaBankSampah = dynamic(() => import('../../../components/PetaBankSampah'), {
+  ssr: false,
+});
+
+interface Profile {
+  id: string;
+  nama: string;
+  saldo_poin: number;
+  status_verifikasi: boolean;
+}
+
+interface Bulking {
+  id: string;
+  total_estimasi_berat: number;
+  target_berat: number;
+  metode_penyerahan: string | null;
+  status: string;
+}
+
+interface Voucher {
+  id: string;
+  nama_voucher: string;
+  harga_poin: number;
+  stok: number;
+}
+
+interface Pencairan {
+  id: string;
+  nominal_poin: number;
+  nomor_ewallet: string;
+  status: string;
+  alasan_penolakan: string | null;
+}
+
+interface LogPoin {
+  id: string;
+  jenis_aktivitas: string;
+  jumlah_poin: number;
+  created_at: string;
+}
 
 export default function MasyarakatDashboard() {
   const router = useRouter();
-  const [profile, setProfile] = useState<any>(null);
-  const [bulking, setBulking] = useState<any>(null);
-  const [vouchers, setVouchers] = useState<any[]>([]);
-  const [riwayatPencairan, setRiwayatPencairan] = useState<any[]>([]);
-  const [scanning, setScanning] = useState(false);
+  const [activeTab, setActiveTab] = useState<'bulking' | 'lokasi' | 'reward' | 'riwayat'>('bulking');
+  const [profile, setProfile] = useState<Profile | null>(null);
+  const [bulking, setBulking] = useState<Bulking | null>(null);
+  const [vouchers, setVouchers] = useState<Voucher[]>([]);
+  const [riwayatCair, setRiwayatCair] = useState<Pencairan[]>([]);
+  const [logs, setLogs] = useState<LogPoin[]>([]);
+  const [loading, setLoading] = useState(true);
 
-  // State form pencairan e-wallet
-  const [nominalPoin, setNominalPoin] = useState(1000);
-  const [provider, setProvider] = useState('DANA');
-  const [nomorEwallet, setNomorEwallet] = useState('');
-  const [alamatJemput, setAlamatJemput] = useState('');
-  const [koordinatGps, setKoordinatGps] = useState('');
+  // State Pemindaian AI
+  const [scanning, setScanning] = useState(false);
+  const [scanResult, setScanResult] = useState<{
+    jenis_sampah: string;
+    kategori_3r: string;
+    estimasi_berat_gram: number;
+  } | null>(null);
+  const [notif, setNotif] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+
+  // State Pencairan E-Wallet
+  const [providerEwallet, setProviderEwallet] = useState('DANA');
+  const [nomorTujuan, setNomorTujuan] = useState('');
+  const [nominalCair, setNominalCair] = useState(10000);
 
   const loadData = async () => {
     const { data: authData } = await supabase.auth.getUser();
@@ -29,185 +80,177 @@ export default function MasyarakatDashboard() {
 
     const uid = authData.user.id;
     const { data: prof } = await supabase.from('profiles').select('*').eq('id', uid).single();
-    setProfile(prof);
+    if (prof) setProfile(prof);
 
-    const { data: activeBulk } = await supabase
+    // Ambil wadah bulking aktif
+    let { data: activeBulk } = await supabase
       .from('wadah_bulking')
       .select('*')
       .eq('user_id', uid)
-      .in('status', ['mengumpulkan', 'dalam_penyerahan', 'terkonfirmasi'])
-      .order('created_at', { ascending: false })
+      .in('status', ['mengumpulkan', 'siap_diserahkan', 'dalam_penyerahan', 'terkonfirmasi'])
+      .order('id', { ascending: false })
       .limit(1)
       .maybeSingle();
+
+    if (!activeBulk) {
+      const { data: newBulk } = await supabase
+        .from('wadah_bulking')
+        .insert({
+          user_id: uid,
+          total_estimasi_berat: 0,
+          target_berat: 3000,
+          status: 'mengumpulkan',
+        })
+        .select()
+        .single();
+      activeBulk = newBulk;
+    }
     setBulking(activeBulk);
 
-    const { data: vList } = await supabase.from('katalog_voucher').select('*').order('harga_poin');
-    setVouchers(vList || []);
+    const { data: vData } = await supabase.from('katalog_voucher').select('*').order('harga_poin');
+    if (vData) setVouchers(vData);
 
-    const { data: pList } = await supabase
+    const { data: cData } = await supabase
       .from('pengajuan_pencairan')
       .select('*')
       .eq('user_id', uid)
+      .order('id', { ascending: false });
+    if (cData) setRiwayatCair(cData);
+
+    const { data: lData } = await supabase
+      .from('log_poin')
+      .select('*')
+      .eq('user_id', uid)
       .order('created_at', { ascending: false });
-    setRiwayatPencairan(pList || []);
+    if (lData) setLogs(lData);
+
+    setLoading(false);
   };
 
   useEffect(() => {
     loadData();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // FR-01, FR-02, FR-11, FR-12: Unggah Foto & Akumulasi Bulking
-  const handleScanSampah = async (e: React.ChangeEvent<HTMLInputElement>) => {
+  // FR-01, FR-02, FR-11, FR-12: Pemindaian Foto Sampah ke AI & Akumulasi Bulking
+  const handleUploadFoto = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
-    if (!file || !profile) return;
+    if (!file || !bulking) return;
+
     setScanning(true);
+    setNotif(null);
 
     try {
-      // 1. Panggil API Gemini AI terlebih dahulu untuk analisis citra
-      let hasilAI = { jenis_sampah: 'Botol Plastik PET', kategori_3r: 'Anorganik', estimasi_berat_gram: 350 };
       const formData = new FormData();
       formData.append('file', file);
+
       const res = await fetch('/api/scan-sampah', { method: 'POST', body: formData });
+      const data = await res.json();
 
-      if (res.ok) {
-        hasilAI = await res.json();
-      } else if (res.status === 400) {
-        const errData = await res.json();
-        alert(errData.error || 'Foto buram atau bukan sampah, silakan ambil ulang foto.');
-        return;
+      if (!res.ok || data.error) {
+        throw new Error(data.error || 'Foto kurang jelas atau gagal dianalisis AI.');
       }
 
-      // 2. Upload foto ke Supabase Storage
-      const fileName = `${profile.id}-${Date.now()}-${file.name.replace(/\s+/g, '_')}`;
-      await supabase.storage.from('foto-sampah').upload(fileName, file);
-      const { data: urlData } = supabase.storage.from('foto-sampah').getPublicUrl(fileName);
+      setScanResult(data);
+      const beratBaru = (bulking.total_estimasi_berat || 0) + Number(data.estimasi_berat_gram || 150);
+      const statusBaru = beratBaru >= bulking.target_berat ? 'siap_diserahkan' : 'mengumpulkan';
 
-      // 3. Simpan atau perbarui wadah bulking
-      if (bulking && bulking.status === 'mengumpulkan') {
-        const beratBaru = bulking.total_estimasi_berat + hasilAI.estimasi_berat_gram;
-        const kategoriGabungan = bulking.kategori_3r?.includes(hasilAI.kategori_3r)
-          ? bulking.kategori_3r
-          : `${bulking.kategori_3r}, ${hasilAI.kategori_3r}`;
+      await supabase
+        .from('wadah_bulking')
+        .update({ total_estimasi_berat: beratBaru, status: statusBaru })
+        .eq('id', bulking.id);
 
-        await supabase
-          .from('wadah_bulking')
-          .update({
-            jenis_sampah: `${bulking.jenis_sampah}, ${hasilAI.jenis_sampah}`,
-            kategori_3r: kategoriGabungan,
-            total_estimasi_berat: beratBaru,
-            foto_url: urlData.publicUrl,
-          })
-          .eq('id', bulking.id);
-      } else {
-        await supabase.from('wadah_bulking').insert([
-          {
-            user_id: profile.id,
-            jenis_sampah: hasilAI.jenis_sampah,
-            kategori_3r: hasilAI.kategori_3r,
-            total_estimasi_berat: hasilAI.estimasi_berat_gram,
-            target_berat: 1000,
-            status: 'mengumpulkan',
-            foto_url: urlData.publicUrl,
-          },
-        ]);
-      }
-
+      setNotif({
+        type: 'ok',
+        text: `Berhasil memindai ${data.jenis_sampah} (${data.kategori_3r}) +${data.estimasi_berat_gram} gram ke wadah bulking.`,
+      });
       await loadData();
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Gagal memindai sampah. Silakan ambil ulang foto.';
+      setNotif({ type: 'err', text: msg });
     } finally {
       setScanning(false);
-      e.target.value = '';
     }
   };
 
-  // FR-03 & FR-08: Pilih Metode Penyerahan saat Target Bulking Tercapai
-  const handleAmbilGps = () => {
-  if (!navigator.geolocation) {
-    alert('Browser tidak mendukung fitur GPS.');
-    return;
-  }
-  navigator.geolocation.getCurrentPosition(
-    (pos) => {
-      const titik = `${pos.coords.latitude},${pos.coords.longitude}`;
-      setKoordinatGps(titik);
-      alert('Titik lokasi GPS berhasil dikunci!');
-    },
-    () => alert('Gagal mengambil GPS. Pastikan izin lokasi di browser diizinkan.')
-  );
-};
+  // FR-03 & FR-08: Pilih Metode Penyerahan (Dijemput / Antar Sendiri)
+  const handleAjukanPenyerahan = async (metode: 'dijemput' | 'antar_sendiri') => {
+    if (!bulking) return;
+    await supabase
+      .from('wadah_bulking')
+      .update({ metode_penyerahan: metode, status: 'dalam_penyerahan' })
+      .eq('id', bulking.id);
 
-const handleSerahkanSampah = async (metode: 'dijemput' | 'antar_sendiri') => {
-  if (!bulking) return;
-  if (metode === 'dijemput' && !alamatJemput.trim()) {
-    alert('Harap isi alamat lengkap penjemputan terlebih dahulu!');
-    return;
-  }
+    setNotif({
+      type: 'ok',
+      text:
+        metode === 'dijemput'
+          ? 'Permintaan penjemputan armada berhasil dikirim ke Bank Sampah!'
+          : 'Silakan antar wadah sampah Anda ke unit Bank Sampah terdekat pada tab Lokasi.',
+    });
+    await loadData();
+  };
 
-  await supabase
-    .from('wadah_bulking')
-    .update({
-      metode_penyerahan: metode,
-      status: 'dalam_penyerahan',
-      alamat_jemput: metode === 'dijemput' ? alamatJemput : 'Diantar langsung oleh pengguna',
-      koordinat_gps: metode === 'dijemput' ? koordinatGps : null,
-    })
-    .eq('id', bulking.id);
-
-  alert(
-    metode === 'dijemput'
-      ? 'Permintaan penjemputan beserta alamat terkirim ke Bank Sampah!'
-      : 'Silakan antar sampah ke lokasi Bank Sampah mitra terdekat.'
-  );
-  loadData();
-};
-
-  // FR-07: Ajukan Pencairan Reward E-Wallet
+  // FR-07: Pengajuan Pencairan Reward E-Wallet (BR-02)
   const handleAjukanCair = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!profile) return;
-    if (nominalPoin < 1000) {
-      alert('Minimal pencairan adalah 1.000 poin.');
+
+    if (nominalCair < 10000) {
+      setNotif({ type: 'err', text: 'Batas minimum pencairan adalah 10.000 Poin (BR-02).' });
       return;
     }
-    if (profile.saldo_poin < nominalPoin) {
-      alert('Saldo poin kamu tidak mencukupi!');
+    if (profile.saldo_poin < nominalCair) {
+      setNotif({ type: 'err', text: 'Saldo poin Anda tidak mencukupi untuk nominal tersebut.' });
       return;
     }
 
-    await supabase.from('pengajuan_pencairan').insert([
-      {
-        user_id: profile.id,
-        nominal_poin: nominalPoin,
-        provider_ewallet: provider,
-        nomor_ewallet: nomorEwallet,
-        status: 'pending',
-      },
-    ]);
-    alert('Pengajuan pencairan dikirim! Menunggu validasi Admin.');
-    setNomorEwallet('');
-    loadData();
+    const { error } = await supabase.from('pengajuan_pencairan').insert({
+      user_id: profile.id,
+      nominal_poin: nominalCair,
+      nomor_ewallet: `${providerEwallet} - ${nomorTujuan}`,
+      status: 'pending',
+    });
+
+    if (error) {
+      setNotif({ type: 'err', text: error.message });
+    } else {
+      setNomorTujuan('');
+      setNotif({
+        type: 'ok',
+        text: 'Pengajuan pencairan E-Wallet berhasil disimpan (Status: Pending tinjauan Admin).',
+      });
+      await loadData();
+    }
   };
 
-  // FR-14: Tukar Voucher Digital
-  const handleTukarVoucher = async (v: any) => {
+  // FR-14: Tukar Poin dengan Voucher Digital
+  const handleTukarVoucher = async (v: Voucher) => {
     if (!profile) return;
-    if (v.stok <= 0) return alert('Stok voucher habis!');
-    if (profile.saldo_poin < v.harga_poin) return alert('Saldo poin kurang!');
+    if (v.stok <= 0) {
+      setNotif({ type: 'err', text: 'Stok voucher sudah habis.' });
+      return;
+    }
+    if (profile.saldo_poin < v.harga_poin) {
+      setNotif({ type: 'err', text: 'Saldo poin tidak cukup untuk menukar voucher ini.' });
+      return;
+    }
 
-    await supabase
-      .from('profiles')
-      .update({ saldo_poin: profile.saldo_poin - v.harga_poin })
-      .eq('id', profile.id);
-    await supabase
-      .from('katalog_voucher')
-      .update({ stok: v.stok - 1 })
-      .eq('id', v.id);
-    await supabase.from('log_poin').insert([
-      { user_id: profile.id, jenis_aktivitas: `Tukar ${v.nama_voucher}`, jumlah_poin: -v.harga_poin },
-    ]);
+    const sisaPoin = profile.saldo_poin - v.harga_poin;
+    await supabase.from('profiles').update({ saldo_poin: sisaPoin }).eq('id', profile.id);
+    await supabase.from('katalog_voucher').update({ stok: v.stok - 1 }).eq('id', v.id);
+    await supabase.from('log_poin').insert({
+      user_id: profile.id,
+      jenis_aktivitas: `Tukar Voucher: ${v.nama_voucher}`,
+      jumlah_poin: -v.harga_poin,
+    });
 
-    const kodeUnik = `TP-${Math.random().toString(36).substring(2, 8).toUpperCase()}`;
-    alert(`Penukaran berhasil! Kode Voucher Digital kamu: ${kodeUnik}`);
-    loadData();
+    const kodeVoucher = `TP-${Math.random().toString(36).substring(2, 8).toUpperCase()}`;
+    setNotif({
+      type: 'ok',
+      text: `Penukaran berhasil! Kode Voucher Digital Anda: ${kodeVoucher}`,
+    });
+    await loadData();
   };
 
   const handleLogout = async () => {
@@ -215,228 +258,405 @@ const handleSerahkanSampah = async (metode: 'dijemput' | 'antar_sendiri') => {
     router.push('/login');
   };
 
-  if (!profile) return <p className="p-8">Memuat dashboard...</p>;
+  if (loading) {
+    return (
+      <div className="min-h-screen bg-slate-50 flex items-center justify-center text-sm text-slate-500">
+        Memuat Dashboard Nasabah TrashPay...
+      </div>
+    );
+  }
 
-  const beratSaatIni = bulking?.total_estimasi_berat || 0;
-  const targetBerat = bulking?.target_berat || 1000;
-  const persenBulking = Math.min(100, Math.round((beratSaatIni / targetBerat) * 100));
+  const beratSekarang = bulking?.total_estimasi_berat ?? 0;
+  const targetBerat = bulking?.target_berat ?? 3000;
+  const persenBulking = Math.min(100, Math.round((beratSekarang / targetBerat) * 100));
 
   return (
-    <div className="min-h-screen bg-gray-50 text-gray-900">
-      <header className="bg-emerald-700 text-white px-6 py-4 flex justify-between items-center">
-        <div>
-          <h1 className="text-xl font-bold">TrashPay — Dashboard Masyarakat</h1>
-          <p className="text-sm text-emerald-100">Halo, {profile.nama}</p>
-        </div>
-        <div className="flex items-center gap-4">
-          <div className="bg-emerald-800 px-4 py-1.5 rounded-lg font-semibold">
-            Saldo: {profile.saldo_poin} Poin
+    <div className="min-h-screen bg-slate-50 text-slate-800">
+      {/* Header Topbar */}
+      <header className="bg-white border-b border-slate-200 sticky top-0 z-40">
+        <div className="max-w-6xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between">
+          <div className="flex items-center gap-3">
+            <Link href="/" className="text-lg font-extrabold text-slate-900">
+              Trash<span className="text-emerald-600">Pay</span>
+            </Link>
+            <span className="hidden sm:inline-block px-2.5 py-0.5 text-xs font-bold bg-emerald-100 text-emerald-700 rounded-md">
+              Portal Masyarakat
+            </span>
           </div>
-          <button onClick={handleLogout} className="text-sm bg-red-600 px-3 py-1.5 rounded hover:bg-red-700">
-            Keluar
-          </button>
+
+          <div className="flex items-center gap-4">
+            <div className="text-right hidden sm:block">
+              <p className="text-xs font-bold text-slate-900">{profile?.nama || 'Nasabah'}</p>
+              <p className="text-[11px] text-emerald-600 font-semibold">
+                Saldo: {(profile?.saldo_poin ?? 0).toLocaleString('id-ID')} Poin
+              </p>
+            </div>
+            <button
+              onClick={handleLogout}
+              className="px-3.5 py-1.5 text-xs font-semibold text-rose-600 bg-rose-50 hover:bg-rose-100 rounded-lg border border-rose-200 transition cursor-pointer"
+            >
+              Keluar
+            </button>
+          </div>
         </div>
       </header>
 
-      <main className="max-w-5xl mx-auto p-6 grid md:grid-cols-2 gap-6">
-        {/* Kartu 1: Scan & Bulking Sampah */}
-        <section className="bg-white p-6 rounded-xl shadow border">
-          <h2 className="text-lg font-bold mb-2">1. Pemindaian & Wadah Bulking</h2>
-          <p className="text-sm text-gray-600 mb-4">
-            Pindai foto sampah untuk klasifikasi 3R otomatis dan kumpulkan hingga target 1.000 gram.
-          </p>
-
-          <div className="mb-4">
-            <div className="flex justify-between text-sm font-medium mb-1">
-              <span>Progress Bulking ({bulking?.status || 'kosong'})</span>
-              <span>
-                {beratSaatIni}g / {targetBerat}g ({persenBulking}%)
-              </span>
-            </div>
-            <div className="w-full bg-gray-200 rounded-full h-3">
-              <div className="bg-emerald-600 h-3 rounded-full" style={{ width: `${persenBulking}%` }} />
-            </div>
+      <main className="max-w-6xl mx-auto px-4 sm:px-6 py-8 space-y-6">
+        {/* Ringkasan Saldo & Status */}
+        <div className="bg-linear-to-r from-emerald-700 to-teal-700 text-white rounded-2xl p-6 shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div>
+            <p className="text-xs font-semibold text-emerald-100 uppercase tracking-wider">
+              Selamat Datang, {profile?.nama}
+            </p>
+            <h1 className="text-2xl sm:text-3xl font-extrabold mt-1">
+              {(profile?.saldo_poin ?? 0).toLocaleString('id-ID')} <span className="text-base font-medium text-emerald-100">Poin Reward</span>
+            </h1>
+            <p className="text-xs text-emerald-100/90 mt-1">
+              Setara Rp {(profile?.saldo_poin ?? 0).toLocaleString('id-ID')} saldo E-Wallet setelah verifikasi.
+            </p>
           </div>
+          <div className="flex gap-2.5">
+            <button
+              onClick={() => setActiveTab('reward')}
+              className="px-4 py-2.5 bg-amber-400 hover:bg-amber-300 text-slate-900 text-xs font-bold rounded-xl shadow-xs transition cursor-pointer"
+            >
+              Cairkan Poin / Voucher
+            </button>
+          </div>
+        </div>
 
-          {/* Preview Foto Unggahan & Hasil Klasifikasi AI */}
-          {bulking && (
-            <div className="mb-4 p-3 bg-gray-50 border border-gray-200 rounded-xl flex gap-4 items-center">
-              {bulking.foto_url ? (
-                <img
-                  src={bulking.foto_url}
-                  alt="Foto Sampah Terakhir"
-                  className="w-24 h-24 object-cover rounded-lg border bg-white shrink-0"
+        {/* Banner Notifikasi */}
+        {notif && (
+          <div
+            className={`p-4 rounded-xl border text-sm font-medium flex justify-between items-center ${
+              notif.type === 'ok'
+                ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                : 'bg-rose-50 border-rose-200 text-rose-700'
+            }`}
+          >
+            <span>{notif.text}</span>
+            <button onClick={() => setNotif(null)} className="text-xs font-bold ml-4 underline">
+              Tutup
+            </button>
+          </div>
+        )}
+
+        {/* Navigasi Tab */}
+        <div className="flex gap-2 overflow-x-auto pb-1 border-b border-slate-200">
+          {[
+            { id: 'bulking', label: '1. Pindai & Wadah Bulking' },
+            { id: 'lokasi', label: '2. Peta Bank Sampah' },
+            { id: 'reward', label: '3. Pencairan & Katalog Voucher' },
+            { id: 'riwayat', label: '4. Riwayat Log Poin' },
+          ].map((t) => (
+            <button
+              key={t.id}
+              onClick={() => setActiveTab(t.id as typeof activeTab)}
+              className={`px-4 py-2.5 text-xs sm:text-sm font-bold rounded-t-xl whitespace-nowrap transition cursor-pointer ${
+                activeTab === t.id
+                  ? 'bg-emerald-600 text-white'
+                  : 'bg-white text-slate-600 hover:bg-slate-100 border border-b-0 border-slate-200'
+              }`}
+            >
+              {t.label}
+            </button>
+          ))}
+        </div>
+
+        {/* TAB 1: PINDAI & BULKING */}
+        {activeTab === 'bulking' && (
+          <div className="grid md:grid-cols-12 gap-6">
+            {/* Kartu Pemindaian AI */}
+            <div className="md:col-span-6 bg-white rounded-2xl border border-slate-200 p-6 space-y-4">
+              <div className="flex items-center justify-between">
+                <h2 className="text-base font-extrabold text-slate-900">
+                  Pemindaian Sampah AI (3R)
+                </h2>
+                <span className="px-2.5 py-1 text-[11px] font-bold bg-emerald-50 text-emerald-700 rounded-md border border-emerald-200">
+                  FR-01 &amp; FR-02
+                </span>
+              </div>
+              <p className="text-xs text-slate-500 leading-relaxed">
+                Ambil atau unggah foto sampah terpilah. Sistem AI akan mengidentifikasi kategori 3R dan menambahkannya ke wadah <em>bulking</em> Anda.
+              </p>
+
+              <label className="block border-2 border-dashed border-emerald-300 hover:border-emerald-500 bg-emerald-50/40 rounded-2xl p-6 text-center cursor-pointer transition">
+                <input
+                  type="file"
+                  accept="image/*"
+                  onChange={handleUploadFoto}
+                  disabled={scanning || bulking?.status === 'dalam_penyerahan'}
+                  className="hidden"
                 />
-              ) : (
-                <div className="w-24 h-24 rounded-lg border bg-gray-200 flex items-center justify-center text-xs text-gray-500 shrink-0">
-                  Tanpa Foto
+                <div className="w-11 h-11 rounded-full bg-emerald-100 text-emerald-700 mx-auto flex items-center justify-center font-bold mb-2">
+                  +
+                </div>
+                <p className="text-sm font-bold text-slate-800">
+                  {scanning ? 'Menganalisis Citra Sampah dengan AI...' : 'Klik untuk Unggah / Ambil Foto Sampah'}
+                </p>
+                <p className="text-xs text-slate-500 mt-1">Format JPG, PNG, atau WEBP</p>
+              </label>
+
+              {scanResult && (
+                <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-1.5 text-xs">
+                  <p className="font-bold text-emerald-700">Hasil Klasifikasi Terakhir:</p>
+                  <p>
+                    <span className="text-slate-500">Jenis Objek:</span>{' '}
+                    <strong className="text-slate-900">{scanResult.jenis_sampah}</strong>
+                  </p>
+                  <p>
+                    <span className="text-slate-500">Kategori 3R:</span>{' '}
+                    <span className="px-2 py-0.5 rounded bg-emerald-100 text-emerald-800 font-bold">
+                      {scanResult.kategori_3r}
+                    </span>
+                  </p>
+                  <p>
+                    <span className="text-slate-500">Estimasi Berat:</span>{' '}
+                    <strong>+{scanResult.estimasi_berat_gram} gram</strong>
+                  </p>
                 </div>
               )}
-
-              <div className="space-y-1 text-sm">
-                <span className="inline-block px-2.5 py-0.5 text-xs font-semibold rounded-full bg-emerald-100 text-emerald-800">
-                  Kategori 3R: {bulking.kategori_3r || '-'}
-                </span>
-                <p className="font-semibold text-gray-900">
-                  Jenis: <span className="font-normal text-gray-700">{bulking.jenis_sampah}</span>
-                </p>
-                <p className="text-xs text-gray-500">
-                  Akumulasi Estimasi AI: <strong>{bulking.total_estimasi_berat} gram</strong>
-                </p>
-              </div>
             </div>
-          )}
 
-          {(!bulking || bulking.status === 'mengumpulkan') && (
-            <label className="block w-full text-center py-3 px-4 bg-emerald-600 text-white rounded-lg cursor-pointer hover:bg-emerald-700 font-medium">
-              {scanning ? 'Menganalisis Citra AI...' : '+ Pindai / Unggah Foto Sampah'}
-              <input type="file" accept="image/*" onChange={handleScanSampah} disabled={scanning} className="hidden" />
-            </label>
-          )}
-
-          {bulking && bulking.status === 'mengumpulkan' && beratSaatIni >= targetBerat && (
-            <div className="mt-4 p-4 bg-emerald-50 border border-emerald-200 rounded-lg space-y-3">
-                <p className="text-sm font-semibold text-emerald-800">
-                    Target bulking tercapai! Isi alamat jika ingin dijemput armada:
-                </p>
-
-                <textarea
-                    rows={2}
-                    placeholder="Contoh: Jl. Raya Cibiru No. 45, RT 02/RW 05 (Patokan dekat minimarket)"
-                    value={alamatJemput}
-                    onChange={(e) => setAlamatJemput(e.target.value)}
-                    className="w-full border rounded-lg p-2 text-sm bg-white"
-                />
-
-                <div className="flex items-center justify-between gap-2">
-                    <button
-                        type="button"
-                        onClick={handleAmbilGps}
-                        className="px-3 py-1.5 bg-blue-600 text-white rounded-lg text-xs font-medium hover:bg-blue-700"
-                    >
-                        📍 Kunci Titik GPS Saat Ini
-                    </button>
-                    {koordinatGps && (
-                        <span className="text-xs text-emerald-700 font-medium">GPS: {koordinatGps}</span>
-                    )}
-                </div>
-
-                <div className="flex gap-3 pt-1">
-                    <button
-                    onClick={() => handleSerahkanSampah('dijemput')}
-                    className="flex-1 py-2 bg-emerald-600 text-white rounded-lg text-sm font-medium hover:bg-emerald-700"
-                >
-                    Minta Dijemput
-                </button>
-                <button
-                    onClick={() => handleSerahkanSampah('antar_sendiri')}
-                    className="flex-1 py-2 bg-white text-emerald-700 border border-emerald-600 rounded-lg text-sm font-medium hover:bg-emerald-50"
-                >
-                    Antar Sendiri
-                </button>
-            </div>
-        </div>
-    )}
-
-          {bulking && bulking.status !== 'mengumpulkan' && (
-            <p className="mt-4 p-3 bg-blue-50 text-blue-800 text-sm rounded-lg">
-              Status setoran saat ini: <strong>{bulking.status.replace('_', ' ').toUpperCase()}</strong> (Metode:{' '}
-              {bulking.metode_penyerahan})
-            </p>
-          )}
-        </section>
-
-        {/* Kartu 2: Pengajuan Pencairan E-Wallet */}
-        <section className="bg-white p-6 rounded-xl shadow border">
-          <h2 className="text-lg font-bold mb-2">2. Pencairan Reward E-Wallet</h2>
-          <p className="text-sm text-gray-600 mb-4">Minimal penukaran 1.000 poin (1.000 poin = Rp 10.000).</p>
-
-          <form onSubmit={handleAjukanCair} className="space-y-3">
-            <div>
-              <label className="block text-xs font-medium text-gray-700">Nominal Poin</label>
-              <input
-                type="number"
-                min={1000}
-                step={500}
-                value={nominalPoin}
-                onChange={(e) => setNominalPoin(Number(e.target.value))}
-                className="w-full border rounded-lg p-2 text-sm"
-              />
-            </div>
-            <div className="grid grid-cols-2 gap-3">
-              <div>
-                <label className="block text-xs font-medium text-gray-700">E-Wallet</label>
-                <select
-                  value={provider}
-                  onChange={(e) => setProvider(e.target.value)}
-                  className="w-full border rounded-lg p-2 text-sm bg-white"
-                >
-                  <option value="DANA">DANA</option>
-                  <option value="GoPay">GoPay</option>
-                  <option value="ShopeePay">ShopeePay</option>
-                </select>
-              </div>
-              <div>
-                <label className="block text-xs font-medium text-gray-700">Nomor HP Tujuan</label>
-                <input
-                  type="text"
-                  required
-                  placeholder="08xxxxxxxxxx"
-                  value={nomorEwallet}
-                  onChange={(e) => setNomorEwallet(e.target.value)}
-                  className="w-full border rounded-lg p-2 text-sm"
-                />
-              </div>
-            </div>
-            <button type="submit" className="w-full py-2.5 bg-indigo-600 text-white rounded-lg text-sm font-medium hover:bg-indigo-700">
-              Ajukan Pencairan
-            </button>
-          </form>
-
-          {riwayatPencairan.length > 0 && (
-            <div className="mt-4 border-t pt-3">
-              <p className="text-xs font-semibold text-gray-500 mb-2">Riwayat Pengajuan Terakhir:</p>
-              {riwayatPencairan.slice(0, 2).map((item) => (
-                <div key={item.id} className="text-xs flex justify-between py-1 border-b">
-                  <span>
-                    {item.provider_ewallet} ({item.nominal_poin} poin)
+            {/* Kartu Progress Bulking & Penyerahan */}
+            <div className="md:col-span-6 bg-white rounded-2xl border border-slate-200 p-6 flex flex-col justify-between space-y-5">
+              <div className="space-y-4">
+                <div className="flex items-center justify-between">
+                  <h2 className="text-base font-extrabold text-slate-900">
+                    Status Wadah Bulking (FR-12)
+                  </h2>
+                  <span className="px-2.5 py-1 text-[11px] font-bold uppercase rounded-md bg-amber-100 text-amber-800">
+                    {bulking?.status?.replace('_', ' ')}
                   </span>
-                  <span className="font-semibold uppercase">{item.status}</span>
                 </div>
-              ))}
-            </div>
-          )}
-        </section>
 
-        {/* Kartu 3: Katalog Voucher Digital */}
-        <section className="md:col-span-2 bg-white p-6 rounded-xl shadow border">
-          <h2 className="text-lg font-bold mb-4">3. Katalog Voucher Digital (FR-14)</h2>
-          <div className="grid sm:grid-cols-3 gap-4">
-            {vouchers.map((v) => (
-              <div key={v.id} className="border rounded-lg p-4 flex flex-col justify-between">
                 <div>
-                  <h3 className="font-semibold text-gray-900">{v.nama_voucher}</h3>
-                  <p className="text-sm text-emerald-700 font-bold mt-1">{v.harga_poin} Poin</p>
-                  <p className="text-xs text-gray-500 mt-1">Sisa stok: {v.stok}</p>
+                  <div className="flex justify-between text-xs font-bold mb-1.5">
+                    <span className="text-slate-600">Akumulasi Berat Wadah</span>
+                    <span className="text-emerald-700">
+                      {beratSekarang.toLocaleString('id-ID')} / {targetBerat.toLocaleString('id-ID')} gram ({persenBulking}%)
+                    </span>
+                  </div>
+                  <div className="w-full h-3.5 bg-slate-100 rounded-full overflow-hidden border border-slate-200">
+                    <div
+                      className="h-full bg-emerald-600 transition-all duration-500"
+                      style={{ width: `${persenBulking}%` }}
+                    />
+                  </div>
+                </div>
+
+                <p className="text-xs text-slate-500 leading-relaxed">
+                  {beratSekarang >= targetBerat
+                    ? 'Target minimum bulking telah tercapai! Pilih metode penyerahan sampah ke Bank Sampah di bawah ini.'
+                    : `Kumpulkan ${(targetBerat - beratSekarang).toLocaleString('id-ID')} gram lagi untuk mengaktifkan layanan penjemputan atau setor mandiri.`}
+                </p>
+              </div>
+
+              {bulking?.status === 'dalam_penyerahan' || bulking?.status === 'terkonfirmasi' ? (
+                <div className="p-4 rounded-xl bg-sky-50 border border-sky-200 text-xs text-sky-900 space-y-1">
+                  <p className="font-bold">Wadah Sedang Diproses Bank Sampah</p>
+                  <p>
+                    Metode: <strong className="uppercase">{bulking.metode_penyerahan?.replace('_', ' ')}</strong> — Menunggu konfirmasi timbangan fisik dan persetujuan poin Admin (BR-01).
+                  </p>
+                </div>
+              ) : (
+                <div className="grid grid-cols-2 gap-3 pt-2">
+                  <button
+                    type="button"
+                    disabled={beratSekarang < targetBerat}
+                    onClick={() => handleAjukanPenyerahan('dijemput')}
+                    className="py-2.5 px-3 bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-200 disabled:text-slate-400 text-white text-xs font-bold rounded-xl transition cursor-pointer"
+                  >
+                    Minta Dijemput Armada
+                  </button>
+                  <button
+                    type="button"
+                    disabled={beratSekarang < targetBerat}
+                    onClick={() => handleAjukanPenyerahan('antar_sendiri')}
+                    className="py-2.5 px-3 bg-amber-400 hover:bg-amber-300 disabled:bg-slate-200 disabled:text-slate-400 text-slate-900 text-xs font-bold rounded-xl transition cursor-pointer"
+                  >
+                    Antar Sendiri
+                  </button>
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* TAB 2: PETA LOKASI */}
+        {activeTab === 'lokasi' && (
+          <div className="bg-white rounded-2xl border border-slate-200 p-6 space-y-4">
+            <h2 className="text-base font-extrabold text-slate-900">
+              Peta Unit Bank Sampah Terdekat (FR-13)
+            </h2>
+            <PetaBankSampah />
+          </div>
+        )}
+
+        {/* TAB 3: PENCAIRAN & VOUCHER */}
+        {activeTab === 'reward' && (
+          <div className="grid lg:grid-cols-12 gap-6">
+            {/* Form Pencairan E-Wallet */}
+            <div className="lg:col-span-5 bg-white rounded-2xl border border-slate-200 p-6 space-y-5">
+              <div>
+                <h2 className="text-base font-extrabold text-slate-900">
+                  Pencairan Saldo E-Wallet (FR-07)
+                </h2>
+                <p className="text-xs text-slate-500 mt-1">
+                  Minimum penukaran 10.000 poin. Dana dicairkan setelah validasi log oleh Admin (BR-02).
+                </p>
+              </div>
+
+              <form onSubmit={handleAjukanCair} className="space-y-3.5">
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">Provider E-Wallet</label>
+                  <select
+                    value={providerEwallet}
+                    onChange={(e) => setProviderEwallet(e.target.value)}
+                    className="w-full px-3.5 py-2 text-sm rounded-xl border border-slate-300 bg-white"
+                  >
+                    <option>DANA</option>
+                    <option>GoPay</option>
+                    <option>OVO</option>
+                    <option>ShopeePay</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">Nomor HP E-Wallet</label>
+                  <input
+                    type="tel"
+                    required
+                    value={nomorTujuan}
+                    onChange={(e) => setNomorTujuan(e.target.value)}
+                    placeholder="0812xxxxxxxx"
+                    className="w-full px-3.5 py-2 text-sm rounded-xl border border-slate-300"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">Nominal Poin</label>
+                  <input
+                    type="number"
+                    min={10000}
+                    step={5000}
+                    required
+                    value={nominalCair}
+                    onChange={(e) => setNominalCair(Number(e.target.value))}
+                    className="w-full px-3.5 py-2 text-sm rounded-xl border border-slate-300"
+                  />
                 </div>
                 <button
-                  onClick={() => handleTukarVoucher(v)}
-                  className="mt-4 w-full py-2 bg-emerald-600 text-white text-sm rounded-lg hover:bg-emerald-700"
+                  type="submit"
+                  className="w-full py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold rounded-xl transition cursor-pointer"
                 >
-                  Tukar Sekarang
+                  Ajukan Pencairan E-Wallet
                 </button>
-              </div>
-            ))}
-          </div>
-        </section>
+              </form>
 
-        <section className="md:col-span-2 bg-white p-6 rounded-xl shadow border">
-          <h2 className="text-lg font-bold mb-2">4. Peta Lokasi Mitra Bank Sampah Terdekat (FR-13)</h2>
-            <p className="text-sm text-gray-600 mb-4">
-                Klik penanda hijau pada peta untuk melihat alamat titik pengantaran mandiri.
-            </p>
-            <PetaBankSampah />
-        </section>
+              {/* Status Pengajuan Pencairan */}
+              <div className="pt-3 border-t border-slate-100 space-y-2">
+                <p className="text-xs font-bold text-slate-700">Status Pengajuan Terakhir:</p>
+                {riwayatCair.length === 0 ? (
+                  <p className="text-xs text-slate-400">Belum ada pengajuan pencairan.</p>
+                ) : (
+                  riwayatCair.map((c) => (
+                    <div key={c.id} className="p-3 rounded-xl bg-slate-50 border border-slate-200 text-xs flex justify-between items-center">
+                      <div>
+                        <p className="font-bold text-slate-800">{c.nomor_ewallet}</p>
+                        <p className="text-slate-500">{c.nominal_poin.toLocaleString('id-ID')} Poin</p>
+                        {c.alasan_penolakan && (
+                          <p className="text-rose-600 mt-0.5">Alasan: {c.alasan_penolakan}</p>
+                        )}
+                      </div>
+                      <span
+                        className={`px-2 py-0.5 rounded font-bold uppercase text-[10px] ${
+                          c.status === 'dicairkan'
+                            ? 'bg-emerald-100 text-emerald-700'
+                            : c.status === 'ditolak'
+                            ? 'bg-rose-100 text-rose-700'
+                            : 'bg-amber-100 text-amber-700'
+                        }`}
+                      >
+                        {c.status}
+                      </span>
+                    </div>
+                  ))
+                )}
+              </div>
+            </div>
+
+            {/* Katalog Voucher Digital */}
+            <div className="lg:col-span-7 bg-white rounded-2xl border border-slate-200 p-6 space-y-4">
+              <div>
+                <h2 className="text-base font-extrabold text-slate-900">
+                  Katalog Voucher Digital (FR-14)
+                </h2>
+                <p className="text-xs text-slate-500 mt-1">
+                  Penukaran voucher langsung memotong poin dan menerbitkan kode voucher secara instan.
+                </p>
+              </div>
+
+              {vouchers.length === 0 ? (
+                <div className="p-8 text-center rounded-xl bg-slate-50 border border-dashed border-slate-300 text-xs text-slate-500">
+                  Belum ada voucher tersedia di katalog. Admin dapat menambahkan voucher dari Dashboard Admin.
+                </div>
+              ) : (
+                <div className="grid sm:grid-cols-2 gap-4">
+                  {vouchers.map((v) => (
+                    <div key={v.id} className="p-4 rounded-xl border border-slate-200 flex flex-col justify-between gap-3">
+                      <div>
+                        <span className="text-[11px] font-bold px-2 py-0.5 rounded bg-emerald-50 text-emerald-700">
+                          Sisa Stok: {v.stok}
+                        </span>
+                        <h3 className="font-bold text-slate-900 text-sm mt-2">{v.nama_voucher}</h3>
+                        <p className="text-emerald-700 font-extrabold text-base mt-1">
+                          {v.harga_poin.toLocaleString('id-ID')} Poin
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={v.stok <= 0 || (profile?.saldo_poin ?? 0) < v.harga_poin}
+                        onClick={() => handleTukarVoucher(v)}
+                        className="w-full py-2 bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-200 disabled:text-slate-400 text-white text-xs font-bold rounded-lg transition cursor-pointer"
+                      >
+                        {v.stok <= 0 ? 'Stok Habis' : 'Tukar Voucher'}
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* TAB 4: RIWAYAT LOG POIN */}
+        {activeTab === 'riwayat' && (
+          <div className="bg-white rounded-2xl border border-slate-200 p-6 space-y-4">
+            <h2 className="text-base font-extrabold text-slate-900">Riwayat Aktivitas Poin</h2>
+            {logs.length === 0 ? (
+              <p className="text-xs text-slate-500">Belum ada riwayat transaksi poin.</p>
+            ) : (
+              <div className="divide-y divide-slate-100">
+                {logs.map((l) => (
+                  <div key={l.id} className="py-3 flex justify-between items-center text-sm">
+                    <div>
+                      <p className="font-semibold text-slate-800">{l.jenis_aktivitas}</p>
+                      <p className="text-xs text-slate-400">
+                        {new Date(l.created_at).toLocaleString('id-ID')}
+                      </p>
+                    </div>
+                    <span
+                      className={`font-extrabold ${
+                        l.jumlah_poin > 0 ? 'text-emerald-600' : 'text-rose-600'
+                      }`}
+                    >
+                      {l.jumlah_poin > 0 ? `+${l.jumlah_poin.toLocaleString('id-ID')}` : l.jumlah_poin.toLocaleString('id-ID')} Poin
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
       </main>
     </div>
   );

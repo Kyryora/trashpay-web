@@ -412,7 +412,7 @@ export default function HomePage() {
           </div>
         </div>
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 mt-8 pt-6 border-t border-slate-800 text-center text-xs text-slate-500">
-          &copy; {new Date().getFullYear()} TrashPay — Proyek Perancangan &amp; Pemodelan Perangkat Lunak.
+          &copy; 2026 TrashPay — Proyek Perancangan &amp; Pemodelan Perangkat Lunak.
         </div>
       </footer>
     </div>
