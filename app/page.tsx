@@ -30,11 +30,11 @@ const FAQ_LIST = [
   },
   {
     q: 'Kapan poin reward masuk ke saldo akun saya?',
-    a: 'Sesuai aturan validasi fisik (BR-01), poin reward akan masuk ke saldo Anda setelah petugas Bank Sampah menimbang berat fisik aktual dan Admin menyetujui konversi pendapatan tersebut.',
+    a: 'Sesuai aturan validasi fisik, poin reward akan masuk ke saldo Anda setelah petugas Bank Sampah menimbang berat fisik aktual dan Admin menyetujui konversi pendapatan tersebut.',
   },
   {
     q: 'Bagaimana ketentuan pencairan poin ke E-Wallet atau Voucher?',
-    a: 'Poin yang terkumpul dapat ditukar langsung dengan voucher digital di katalog aplikasi, atau dicairkan menjadi saldo E-Wallet (GoPay, DANA, OVO, ShopeePay) setelah memenuhi batas minimum poin dan verifikasi log aktivitas (BR-02).',
+    a: 'Poin yang terkumpul dapat ditukar langsung dengan voucher digital di katalog aplikasi, atau dicairkan menjadi saldo E-Wallet (GoPay, DANA, OVO, ShopeePay) setelah memenuhi batas minimum poin dan verifikasi oleh admin.',
   },
 ];
 

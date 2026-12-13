@@ -92,7 +92,7 @@ export default function ToastNotif({
             <p className="text-xs font-extrabold text-slate-900">
               {notif.title || (isSuccess ? 'Berhasil!' : 'Perhatian')}
             </p>
-            <p className="text-xs text-slate-600 mt-0.5 leading-relaxed break-words">
+            <p className="text-xs text-slate-600 mt-0.5 leading-relaxed break-word">
               {notif.text}
             </p>
           </div>

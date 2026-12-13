@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useEffect, useState } from 'react';
 import ToastNotif, { ToastData } from '../../../components/ToastNotif';
+import LogoutConfirmModal from '../../../components/LogoutConfirm';
 import { supabase } from '../../../lib/supabase';
 
 const PetaBankSampah = dynamic(() => import('../../../components/PetaBankSampah'), {
@@ -95,6 +96,9 @@ export default function MasyarakatDashboard() {
   const [riwayatCair, setRiwayatCair] = useState<Pencairan[]>([]);
   const [logs, setLogs] = useState<LogPoin[]>([]);
   const [loading, setLoading] = useState(true);
+
+  const [logoutTarget, setLogoutTarget] = useState<'login' | 'beranda' | null>(null);
+  const [loggingOut, setLoggingOut] = useState(false);
 
   // State Pemindaian AI, Preview Foto & Toast Notifikasi
   const [scanning, setScanning] = useState(false);
@@ -514,7 +518,7 @@ export default function MasyarakatDashboard() {
     if (!profile) return;
 
     if (nominalCair < 10000) {
-      setNotif({ type: 'err', title: 'Nominal Kurang', text: 'Batas minimum pencairan adalah 10.000 Poin (BR-02).' });
+      setNotif({ type: 'err', title: 'Nominal Kurang', text: 'Batas minimum pencairan adalah 10.000 Poin.' });
       return;
     }
     if (profile.saldo_poin < nominalCair) {
@@ -605,9 +609,16 @@ export default function MasyarakatDashboard() {
     setTimeout(() => setCopiedId(null), 2000);
   };
 
-  const handleLogout = async () => {
-    await supabase.auth.signOut();
-    router.push('/login');
+  const handleConfirmLogout = async () => {
+    if (!logoutTarget) return;
+    setLoggingOut(true);
+    try {
+      await supabase.auth.signOut();
+      router.push(logoutTarget === 'beranda' ? '/' : '/login');
+    } finally {
+      setLoggingOut(false);
+      setLogoutTarget(null);
+    }
   };
 
   if (loading) {
@@ -632,6 +643,13 @@ export default function MasyarakatDashboard() {
     <div className="min-h-screen bg-slate-50 text-slate-800">
       {/* Floating Toast Popup Notifikasi */}
       <ToastNotif notif={notif} onClose={() => setNotif(null)} />
+      <LogoutConfirmModal
+        isOpen={logoutTarget !== null}
+        target={logoutTarget}
+        loading={loggingOut}
+        onClose={() => setLogoutTarget(null)}
+        onConfirm={handleConfirmLogout}
+      />
 
       {/* Modal Preview Foto Sampah Ukuran Penuh */}
       {previewFotoModal && (
@@ -739,9 +757,13 @@ export default function MasyarakatDashboard() {
       <header className="bg-white border-b border-slate-200 sticky top-0 z-40">
         <div className="max-w-6xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between">
           <div className="flex items-center gap-3">
-            <Link href="/" className="text-lg font-extrabold text-slate-900">
+            <button
+              type="button"
+              onClick={() => setLogoutTarget('beranda')}
+              className="text-lg font-extrabold text-slate-900 cursor-pointer"
+            >
               Trash<span className="text-emerald-600">Pay</span>
-            </Link>
+            </button>
             <span className="hidden sm:inline-block px-2.5 py-0.5 text-xs font-bold bg-emerald-100 text-emerald-700 rounded-md">
               Portal Masyarakat
             </span>
@@ -755,7 +777,8 @@ export default function MasyarakatDashboard() {
               </p>
             </div>
             <button
-              onClick={handleLogout}
+              type="button"
+              onClick={() => setLogoutTarget('login')}
               className="px-3.5 py-1.5 text-xs font-semibold text-rose-600 bg-rose-50 hover:bg-rose-100 rounded-lg border border-rose-200 transition cursor-pointer"
             >
               Keluar

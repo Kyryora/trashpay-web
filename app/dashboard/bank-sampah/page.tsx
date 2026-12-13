@@ -1,8 +1,8 @@
 'use client';
 
-import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useEffect, useState } from 'react';
+import LogoutConfirmModal from '../../../components/LogoutConfirm';
 import ToastNotif, { ToastData } from '../../../components/ToastNotif';
 import { supabase } from '../../../lib/supabase';
 
@@ -28,6 +28,9 @@ export default function BankSampahDashboard() {
   const [beratAktual, setBeratAktual] = useState<number>(0);
   const [loading, setLoading] = useState(true);
   const [notif, setNotif] = useState<ToastData | null>(null);
+
+  const [logoutTarget, setLogoutTarget] = useState<'login' | 'beranda' | null>(null);
+  const [loggingOut, setLoggingOut] = useState(false);
 
   const loadAntrean = async () => {
     const { data: authData } = await supabase.auth.getUser();
@@ -135,9 +138,16 @@ export default function BankSampahDashboard() {
     await loadAntrean();
   };
 
-  const handleLogout = async () => {
-    await supabase.auth.signOut();
-    router.push('/login');
+  const handleConfirmLogout = async () => {
+    if (!logoutTarget) return;
+    setLoggingOut(true);
+    try {
+      await supabase.auth.signOut();
+      router.push(logoutTarget === 'beranda' ? '/' : '/login');
+    } finally {
+      setLoggingOut(false);
+      setLogoutTarget(null);
+    }
   };
 
   const menungguProses = antrean.filter((a) => a.status !== 'terkonfirmasi').length;
@@ -147,19 +157,31 @@ export default function BankSampahDashboard() {
     <div className="min-h-screen bg-slate-50 text-slate-800">
       {/* Floating Toast Popup Notifikasi */}
       <ToastNotif notif={notif} onClose={() => setNotif(null)} />
+      <LogoutConfirmModal
+        isOpen={logoutTarget !== null}
+        target={logoutTarget}
+        loading={loggingOut}
+        onClose={() => setLogoutTarget(null)}
+        onConfirm={handleConfirmLogout}
+      />
 
       <header className="bg-white border-b border-slate-200 sticky top-0 z-40">
         <div className="max-w-6xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between">
           <div className="flex items-center gap-3">
-            <Link href="/" className="text-lg font-extrabold text-slate-900">
+            <button
+              type="button"
+              onClick={() => setLogoutTarget('beranda')}
+              className="text-lg font-extrabold text-slate-900 cursor-pointer"
+            >
               Trash<span className="text-emerald-600">Pay</span>
-            </Link>
+            </button>
             <span className="px-2.5 py-0.5 text-xs font-bold bg-sky-100 text-sky-700 rounded-md">
               {namaBank}
             </span>
           </div>
           <button
-            onClick={handleLogout}
+            type="button"
+            onClick={() => setLogoutTarget('login')}
             className="px-3.5 py-1.5 text-xs font-semibold text-rose-600 bg-rose-50 hover:bg-rose-100 rounded-lg border border-rose-200 transition cursor-pointer"
           >
             Keluar

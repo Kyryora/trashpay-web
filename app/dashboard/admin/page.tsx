@@ -1,8 +1,8 @@
 'use client';
 
-import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useEffect, useState } from 'react';
+import LogoutConfirmModal from '../../../components/LogoutConfirm';
 import ToastNotif, { ToastData } from '../../../components/ToastNotif';
 import { supabase } from '../../../lib/supabase';
 
@@ -51,6 +51,10 @@ export default function AdminDashboard() {
   const [auditUserName, setAuditUserName] = useState('');
   const [notif, setNotif] = useState<ToastData | null>(null);
 
+  // State Modal Konfirmasi Logout
+  const [logoutTarget, setLogoutTarget] = useState<'login' | 'beranda' | null>(null);
+  const [loggingOut, setLoggingOut] = useState(false);
+
   // State Modal Tolak Pencairan & Hapus Voucher
   const [tolakModalItem, setTolakModalItem] = useState<PengajuanCair | null>(null);
   const [alasanTolak, setAlasanTolak] = useState('Log aktivitas poin tidak valid');
@@ -93,7 +97,7 @@ export default function AdminDashboard() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // FR-05 & FR-10 (BR-01): Setujui Konversi Pendapatan ke Poin
+  // Setujui Konversi Pendapatan ke Poin
   const handleSetujuiKonversi = async (item: TransaksiPendapatan) => {
     const userId = item.wadah_bulking?.user_id;
     const saldoLama = item.wadah_bulking?.profiles?.saldo_poin ?? 0;
@@ -130,7 +134,7 @@ export default function AdminDashboard() {
     await loadAdminData();
   };
 
-  // Audit Log Poin Nasabah (BR-02)
+  // Audit Log Poin Nasabah
   const handleLihatLog = async (item: PengajuanCair) => {
     const { data } = await supabase
       .from('log_poin')
@@ -142,7 +146,7 @@ export default function AdminDashboard() {
     setLogUserTerpilih(data || []);
   };
 
-  // FR-06 (BR-02): Setujui Pencairan E-Wallet
+  // Setujui Pencairan E-Wallet
   const handleSetujuiCair = async (item: PengajuanCair) => {
     const saldoSaatIni = item.profiles?.saldo_poin ?? 0;
     if (saldoSaatIni < item.nominal_poin) {
@@ -283,9 +287,16 @@ export default function AdminDashboard() {
     await loadAdminData();
   };
 
-  const handleLogout = async () => {
-    await supabase.auth.signOut();
-    router.push('/login');
+  const handleConfirmLogout = async () => {
+    if (!logoutTarget) return;
+    setLoggingOut(true);
+    try {
+      await supabase.auth.signOut();
+      router.push(logoutTarget === 'beranda' ? '/' : '/login');
+    } finally {
+      setLoggingOut(false);
+      setLogoutTarget(null);
+    }
   };
 
   const pendingKonversi = transaksiList.filter((t) => t.status_konversi !== 'disetujui').length;
@@ -295,6 +306,15 @@ export default function AdminDashboard() {
     <div className="min-h-screen bg-slate-50 text-slate-800">
       {/* Floating Toast Popup Notifikasi */}
       <ToastNotif notif={notif} onClose={() => setNotif(null)} />
+
+      {/* Modal Konfirmasi Logout */}
+      <LogoutConfirmModal
+        isOpen={logoutTarget !== null}
+        target={logoutTarget}
+        loading={loggingOut}
+        onClose={() => setLogoutTarget(null)}
+        onConfirm={handleConfirmLogout}
+      />
 
       {/* Modal Alasan Penolakan Pencairan */}
       {tolakModalItem && (
@@ -386,15 +406,20 @@ export default function AdminDashboard() {
       <header className="bg-white border-b border-slate-200 sticky top-0 z-40">
         <div className="max-w-6xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between">
           <div className="flex items-center gap-3">
-            <Link href="/" className="text-lg font-extrabold text-slate-900">
+            <button
+              type="button"
+              onClick={() => setLogoutTarget('beranda')}
+              className="text-lg font-extrabold text-slate-900 cursor-pointer"
+            >
               Trash<span className="text-emerald-600">Pay</span>
-            </Link>
+            </button>
             <span className="px-2.5 py-0.5 text-xs font-bold bg-purple-100 text-purple-700 rounded-md">
               Administrator
             </span>
           </div>
           <button
-            onClick={handleLogout}
+            type="button"
+            onClick={() => setLogoutTarget('login')}
             className="px-3.5 py-1.5 text-xs font-semibold text-rose-600 bg-rose-50 hover:bg-rose-100 rounded-lg border border-rose-200 transition cursor-pointer"
           >
             Keluar
