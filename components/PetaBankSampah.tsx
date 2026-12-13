@@ -48,7 +48,7 @@ export default function PetaBankSampah() {
   }, []);
 
   return (
-    <div className="w-full h-64 rounded-lg overflow-hidden border border-gray-300 z-0">
+    <div className="relative z-0 isolate w-full h-64 rounded-lg overflow-hidden border border-gray-300">
       <div ref={mapRef} className="w-full h-full" />
     </div>
   );

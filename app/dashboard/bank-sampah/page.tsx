@@ -3,6 +3,7 @@
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useEffect, useState } from 'react';
+import ToastNotif, { ToastData } from '../../../components/ToastNotif';
 import { supabase } from '../../../lib/supabase';
 
 interface BulkingQueue {
@@ -26,7 +27,7 @@ export default function BankSampahDashboard() {
   const [selectedItem, setSelectedItem] = useState<BulkingQueue | null>(null);
   const [beratAktual, setBeratAktual] = useState<number>(0);
   const [loading, setLoading] = useState(true);
-  const [notif, setNotif] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+  const [notif, setNotif] = useState<ToastData | null>(null);
 
   const loadAntrean = async () => {
     const { data: authData } = await supabase.auth.getUser();
@@ -38,14 +39,12 @@ export default function BankSampahDashboard() {
     const currentBankId = authData.user.id;
     setBankId(currentBankId);
 
-    // Ambil semua profil untuk memetakan nama Bank Sampah, nama Nasabah, alamat, & koordinat GPS
     const { data: allProfiles } = await supabase
       .from('profiles')
       .select('id, nama, alamat, latitude, longitude');
     const profileMap = new Map((allProfiles || []).map((p) => [p.id, p]));
     setNamaBank(profileMap.get(currentBankId)?.nama || 'Unit Bank Sampah');
 
-    // Ambil antrean yang belum diklaim (bank_sampah_id IS NULL) ATAU milik unit Bank Sampah ini
     const { data: bulkData } = await supabase
       .from('wadah_bulking')
       .select('*')
@@ -79,7 +78,6 @@ export default function BankSampahDashboard() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Kunci Order Jemput (Mencegah 2 Bank Sampah mengambil order yang sama)
   const handleAmbilOrder = async (item: BulkingQueue) => {
     if (!bankId) return;
 
@@ -96,11 +94,13 @@ export default function BankSampahDashboard() {
     if (error || !data || data.length === 0) {
       setNotif({
         type: 'err',
-        text: 'Order ini baru saja diambil oleh unit Bank Sampah lain.',
+        title: 'Order Sudah Diambil',
+        text: 'Order ini baru saja dikunci oleh unit Bank Sampah lain.',
       });
     } else {
       setNotif({
         type: 'ok',
+        title: 'Order Terkunci',
         text: `Order penjemputan atas nama ${item.nama_nasabah} berhasil dikunci untuk unit Anda!`,
       });
     }
@@ -127,7 +127,8 @@ export default function BankSampahDashboard() {
 
     setNotif({
       type: 'ok',
-      text: `Timbangan fisik (${beratAktual.toLocaleString('id-ID')} gram) dikonfirmasi dan diteruskan ke Admin (BR-01).`,
+      title: 'Timbangan Dikonfirmasi',
+      text: `Berat fisik ${beratAktual.toLocaleString('id-ID')} gram diteruskan ke Admin untuk konversi poin.`,
     });
     setSelectedItem(null);
     setBeratAktual(0);
@@ -144,6 +145,9 @@ export default function BankSampahDashboard() {
 
   return (
     <div className="min-h-screen bg-slate-50 text-slate-800">
+      {/* Floating Toast Popup Notifikasi */}
+      <ToastNotif notif={notif} onClose={() => setNotif(null)} />
+
       <header className="bg-white border-b border-slate-200 sticky top-0 z-40">
         <div className="max-w-6xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between">
           <div className="flex items-center gap-3">
@@ -178,21 +182,6 @@ export default function BankSampahDashboard() {
             <p className="text-2xl font-extrabold text-emerald-600 mt-1">{sudahTerkonfirmasi}</p>
           </div>
         </div>
-
-        {notif && (
-          <div
-            className={`p-4 rounded-xl border text-sm font-medium flex justify-between ${
-              notif.type === 'ok'
-                ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
-                : 'bg-rose-50 border-rose-200 text-rose-700'
-            }`}
-          >
-            <span>{notif.text}</span>
-            <button onClick={() => setNotif(null)} className="text-xs font-bold underline">
-              Tutup
-            </button>
-          </div>
-        )}
 
         {selectedItem && (
           <div className="bg-white rounded-2xl border-2 border-emerald-600 p-6 shadow-md space-y-4">

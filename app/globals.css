@@ -28,3 +28,7 @@ body {
 html {
   scroll-behavior: smooth;
 }
+
+.leaflet-container {
+  z-index: 0 !important;
+}

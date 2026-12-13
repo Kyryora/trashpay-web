@@ -3,6 +3,7 @@
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useEffect, useState } from 'react';
+import ToastNotif, { ToastData } from '../../../components/ToastNotif';
 import { supabase } from '../../../lib/supabase';
 
 interface TransaksiPendapatan {
@@ -48,7 +49,12 @@ export default function AdminDashboard() {
   const [voucherList, setVoucherList] = useState<VoucherItem[]>([]);
   const [logUserTerpilih, setLogUserTerpilih] = useState<LogPoin[]>([]);
   const [auditUserName, setAuditUserName] = useState('');
-  const [notif, setNotif] = useState('');
+  const [notif, setNotif] = useState<ToastData | null>(null);
+
+  // State Modal Tolak Pencairan & Hapus Voucher
+  const [tolakModalItem, setTolakModalItem] = useState<PengajuanCair | null>(null);
+  const [alasanTolak, setAlasanTolak] = useState('Log aktivitas poin tidak valid');
+  const [hapusVoucherItem, setHapusVoucherItem] = useState<VoucherItem | null>(null);
 
   // State Tambah & Edit Voucher
   const [editingVoucherId, setEditingVoucherId] = useState<string | null>(null);
@@ -116,7 +122,11 @@ export default function AdminDashboard() {
       .update({ status: 'selesai' })
       .eq('id', item.bulking_id);
 
-    setNotif(`Konversi +${poinBaru.toLocaleString('id-ID')} poin berhasil dikirim ke akun nasabah!`);
+    setNotif({
+      type: 'ok',
+      title: 'Konversi Disetujui',
+      text: `+${poinBaru.toLocaleString('id-ID')} poin berhasil dikirim ke akun nasabah!`,
+    });
     await loadAdminData();
   };
 
@@ -136,7 +146,11 @@ export default function AdminDashboard() {
   const handleSetujuiCair = async (item: PengajuanCair) => {
     const saldoSaatIni = item.profiles?.saldo_poin ?? 0;
     if (saldoSaatIni < item.nominal_poin) {
-      setNotif('Gagal: Saldo poin nasabah saat ini tidak mencukupi.');
+      setNotif({
+        type: 'err',
+        title: 'Saldo Tidak Mencukupi',
+        text: 'Saldo poin nasabah saat ini kurang dari nominal pencairan yang diajukan.',
+      });
       return;
     }
 
@@ -160,21 +174,30 @@ export default function AdminDashboard() {
       .update({ status: 'dicairkan' })
       .eq('id', item.id);
 
-    setNotif(`Pencairan ke ${tujuanLabel} disetujui dan saldo poin nasabah telah dipotong.`);
+    setNotif({
+      type: 'ok',
+      title: 'Pencairan Disetujui',
+      text: `Dana ke ${tujuanLabel} disetujui dan saldo poin nasabah telah dipotong.`,
+    });
     await loadAdminData();
   };
 
-  // Tolak Pencairan E-Wallet
-  const handleTolakCair = async (item: PengajuanCair) => {
-    const alasan = window.prompt('Masukkan alasan penolakan pencairan:', 'Log aktivitas tidak valid');
-    if (!alasan) return;
+  // Eksekusi Tolak Pencairan E-Wallet dari Modal
+  const handleKonfirmasiTolakCair = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!tolakModalItem || !alasanTolak.trim()) return;
 
     await supabase
       .from('pengajuan_pencairan')
-      .update({ status: 'ditolak', alasan_penolakan: alasan })
-      .eq('id', item.id);
+      .update({ status: 'ditolak', alasan_penolakan: alasanTolak.trim() })
+      .eq('id', tolakModalItem.id);
 
-    setNotif('Pengajuan pencairan ditolak dan saldo poin nasabah tetap dipertahankan.');
+    setTolakModalItem(null);
+    setNotif({
+      type: 'ok',
+      title: 'Pengajuan Ditolak',
+      text: 'Pengajuan pencairan ditolak dan saldo poin nasabah tetap dipertahankan.',
+    });
     await loadAdminData();
   };
 
@@ -194,11 +217,15 @@ export default function AdminDashboard() {
         .eq('id', editingVoucherId);
 
       if (error) {
-        setNotif(`Gagal memperbarui voucher: ${error.message}`);
+        setNotif({ type: 'err', title: 'Gagal Memperbarui', text: error.message });
         return;
       }
 
-      setNotif(`Voucher "${namaVoucher.trim()}" berhasil diperbarui!`);
+      setNotif({
+        type: 'ok',
+        title: 'Voucher Diperbarui',
+        text: `Item "${namaVoucher.trim()}" berhasil disimpan.`,
+      });
       setEditingVoucherId(null);
     } else {
       const { error } = await supabase.from('katalog_voucher').insert({
@@ -208,11 +235,15 @@ export default function AdminDashboard() {
       });
 
       if (error) {
-        setNotif(`Gagal menambahkan voucher: ${error.message}`);
+        setNotif({ type: 'err', title: 'Gagal Menambahkan', text: error.message });
         return;
       }
 
-      setNotif('Voucher baru berhasil ditambahkan ke katalog!');
+      setNotif({
+        type: 'ok',
+        title: 'Voucher Ditambahkan',
+        text: `Voucher "${namaVoucher.trim()}" berhasil masuk ke katalog.`,
+      });
     }
 
     setNamaVoucher('');
@@ -235,15 +266,20 @@ export default function AdminDashboard() {
     setStokVoucher(10);
   };
 
-  const handleHapusVoucher = async (v: VoucherItem) => {
-    const yakin = window.confirm(`Hapus voucher "${v.nama_voucher}" dari katalog?`);
-    if (!yakin) return;
+  const handleKonfirmasiHapusVoucher = async () => {
+    if (!hapusVoucherItem) return;
+    const nama = hapusVoucherItem.nama_voucher;
 
-    await supabase.from('katalog_voucher').delete().eq('id', v.id);
-    if (editingVoucherId === v.id) {
+    await supabase.from('katalog_voucher').delete().eq('id', hapusVoucherItem.id);
+    if (editingVoucherId === hapusVoucherItem.id) {
       handleBatalEditVoucher();
     }
-    setNotif(`Voucher "${v.nama_voucher}" telah dihapus.`);
+    setHapusVoucherItem(null);
+    setNotif({
+      type: 'ok',
+      title: 'Voucher Dihapus',
+      text: `Voucher "${nama}" telah dihapus dari katalog.`,
+    });
     await loadAdminData();
   };
 
@@ -257,6 +293,96 @@ export default function AdminDashboard() {
 
   return (
     <div className="min-h-screen bg-slate-50 text-slate-800">
+      {/* Floating Toast Popup Notifikasi */}
+      <ToastNotif notif={notif} onClose={() => setNotif(null)} />
+
+      {/* Modal Alasan Penolakan Pencairan */}
+      {tolakModalItem && (
+        <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4">
+          <form
+            onSubmit={handleKonfirmasiTolakCair}
+            className="bg-white rounded-2xl border border-slate-200 max-w-md w-full p-6 shadow-xl space-y-4"
+          >
+            <div>
+              <span className="inline-block px-2.5 py-0.5 text-[11px] font-bold bg-rose-100 text-rose-700 rounded">
+                TOLAK PENCAIRAN
+              </span>
+              <h3 className="text-lg font-extrabold text-slate-900 pt-1">
+                Tolak Pengajuan {tolakModalItem.profiles?.nama || 'Nasabah'}?
+              </h3>
+              <p className="text-xs text-slate-500 mt-0.5">
+                Tuliskan alasan penolakan agar dapat dilihat pada dashboard nasabah.
+              </p>
+            </div>
+
+            <div>
+              <label className="block text-xs font-bold text-slate-700 mb-1">
+                Alasan Penolakan
+              </label>
+              <input
+                type="text"
+                required
+                value={alasanTolak}
+                onChange={(e) => setAlasanTolak(e.target.value)}
+                className="w-full px-3.5 py-2.5 text-xs rounded-xl border border-slate-300 focus:outline-none focus:border-rose-500"
+              />
+            </div>
+
+            <div className="flex gap-3 pt-1">
+              <button
+                type="button"
+                onClick={() => setTolakModalItem(null)}
+                className="flex-1 py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold rounded-xl transition cursor-pointer"
+              >
+                Batal
+              </button>
+              <button
+                type="submit"
+                className="flex-1 py-2.5 bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold rounded-xl transition cursor-pointer"
+              >
+                Konfirmasi Tolak
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Modal Konfirmasi Hapus Voucher */}
+      {hapusVoucherItem && (
+        <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl border border-slate-200 max-w-md w-full p-6 shadow-xl space-y-4">
+            <div>
+              <span className="inline-block px-2.5 py-0.5 text-[11px] font-bold bg-rose-100 text-rose-700 rounded">
+                HAPUS ITEM KATALOG
+              </span>
+              <h3 className="text-lg font-extrabold text-slate-900 pt-1">
+                Hapus voucher &ldquo;{hapusVoucherItem.nama_voucher}&rdquo;?
+              </h3>
+              <p className="text-xs text-slate-500 mt-1">
+                Item yang dihapus tidak akan muncul lagi di katalog penukaran masyarakat.
+              </p>
+            </div>
+
+            <div className="flex gap-3 pt-1">
+              <button
+                type="button"
+                onClick={() => setHapusVoucherItem(null)}
+                className="flex-1 py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold rounded-xl transition cursor-pointer"
+              >
+                Batal
+              </button>
+              <button
+                type="button"
+                onClick={handleKonfirmasiHapusVoucher}
+                className="flex-1 py-2.5 bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold rounded-xl transition cursor-pointer"
+              >
+                Ya, Hapus Voucher
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       <header className="bg-white border-b border-slate-200 sticky top-0 z-40">
         <div className="max-w-6xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between">
           <div className="flex items-center gap-3">
@@ -280,11 +406,11 @@ export default function AdminDashboard() {
         {/* Statistik Ringkas Admin */}
         <div className="grid sm:grid-cols-3 gap-4">
           <div className="bg-white p-5 rounded-2xl border border-slate-200">
-            <p className="text-xs font-semibold text-slate-500">Antrean Konversi Poin (BR-01)</p>
+            <p className="text-xs font-semibold text-slate-500">Antrean Konversi Poin</p>
             <p className="text-2xl font-extrabold text-emerald-600 mt-1">{pendingKonversi}</p>
           </div>
           <div className="bg-white p-5 rounded-2xl border border-slate-200">
-            <p className="text-xs font-semibold text-slate-500">Pengajuan Cair Pending (BR-02)</p>
+            <p className="text-xs font-semibold text-slate-500">Pengajuan Cair Pending</p>
             <p className="text-2xl font-extrabold text-amber-600 mt-1">{pendingCair}</p>
           </div>
           <div className="bg-white p-5 rounded-2xl border border-slate-200">
@@ -295,20 +421,11 @@ export default function AdminDashboard() {
           </div>
         </div>
 
-        {notif && (
-          <div className="p-4 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-sm font-medium flex justify-between">
-            <span>{notif}</span>
-            <button onClick={() => setNotif('')} className="text-xs font-bold underline">
-              Tutup
-            </button>
-          </div>
-        )}
-
         {/* Tab Navigasi Admin */}
         <div className="flex gap-2 border-b border-slate-200 overflow-x-auto">
           {[
-            { id: 'konversi', label: '1. Konversi Pendapatan ke Poin (BR-01)' },
-            { id: 'pencairan', label: '2. Validasi Pencairan E-Wallet (BR-02)' },
+            { id: 'konversi', label: '1. Konversi Pendapatan ke Poin' },
+            { id: 'pencairan', label: '2. Validasi Pencairan E-Wallet' },
             { id: 'voucher', label: '3. Kelola Katalog Voucher' },
           ].map((t) => (
             <button
@@ -330,7 +447,7 @@ export default function AdminDashboard() {
           <div className="bg-white rounded-2xl border border-slate-200 overflow-hidden">
             <div className="p-5 border-b border-slate-100">
               <h2 className="text-base font-extrabold text-slate-900">
-                Laporan Penimbangan Terkonfirmasi Bank Sampah (FR-05 &amp; FR-10)
+                Laporan Penimbangan Terkonfirmasi Bank Sampah
               </h2>
             </div>
             {transaksiList.length === 0 ? (
@@ -397,7 +514,7 @@ export default function AdminDashboard() {
             <div className="bg-white rounded-2xl border border-slate-200 overflow-hidden">
               <div className="p-5 border-b border-slate-100">
                 <h2 className="text-base font-extrabold text-slate-900">
-                  Verifikasi Pencairan Reward E-Wallet (FR-06 &amp; BR-02)
+                  Verifikasi Pencairan Reward E-Wallet
                 </h2>
               </div>
 
@@ -459,7 +576,10 @@ export default function AdminDashboard() {
                               Setujui
                             </button>
                             <button
-                              onClick={() => handleTolakCair(item)}
+                              onClick={() => {
+                                setTolakModalItem(item);
+                                setAlasanTolak('Log aktivitas poin tidak valid');
+                              }}
                               className="px-3 py-2 bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold rounded-lg transition cursor-pointer"
                             >
                               Tolak
@@ -477,7 +597,7 @@ export default function AdminDashboard() {
               <div className="p-5 bg-white rounded-2xl border border-slate-200 shadow-xs">
                 <div className="flex justify-between items-center mb-3">
                   <h3 className="text-sm font-extrabold text-slate-900">
-                    Log Aktivitas Poin — {auditUserName} (Audit BR-02)
+                    Log Aktivitas Poin — {auditUserName}
                   </h3>
                   <button
                     onClick={() => setLogUserTerpilih([])}
@@ -507,10 +627,9 @@ export default function AdminDashboard() {
           </div>
         )}
 
-        {/* TAB 3: KELOLA KATALOG VOUCHER (TAMBAH, EDIT, HAPUS) */}
+        {/* TAB 3: KELOLA KATALOG VOUCHER */}
         {tab === 'voucher' && (
           <div className="grid lg:grid-cols-12 gap-6">
-            {/* Form Tambah / Edit Voucher */}
             <div className="lg:col-span-5 bg-white rounded-2xl border border-slate-200 p-6 space-y-4 h-fit">
               <div className="flex items-center justify-between">
                 <h2 className="text-base font-extrabold text-slate-900">
@@ -579,7 +698,6 @@ export default function AdminDashboard() {
               </form>
             </div>
 
-            {/* Daftar Voucher yang Tersedia */}
             <div className="lg:col-span-7 bg-white rounded-2xl border border-slate-200 overflow-hidden">
               <div className="p-5 border-b border-slate-100">
                 <h2 className="text-base font-extrabold text-slate-900">
@@ -633,7 +751,7 @@ export default function AdminDashboard() {
                             </button>
                             <button
                               type="button"
-                              onClick={() => handleHapusVoucher(v)}
+                              onClick={() => setHapusVoucherItem(v)}
                               className="px-3 py-1.5 bg-rose-50 hover:bg-rose-100 text-rose-600 border border-rose-200 font-bold rounded-lg transition cursor-pointer"
                             >
                               Hapus
