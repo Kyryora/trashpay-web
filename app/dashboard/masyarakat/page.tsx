@@ -41,6 +41,14 @@ interface Voucher {
   stok: number;
 }
 
+interface RiwayatVoucherItem {
+  id: string;
+  nama_voucher: string;
+  kode_voucher: string;
+  harga_poin: number;
+  created_at: string;
+}
+
 interface Pencairan {
   id: string;
   provider_ewallet?: string;
@@ -69,6 +77,11 @@ export default function MasyarakatDashboard() {
   const [daftarBankSampah, setDaftarBankSampah] = useState<BankSampahOption[]>([]);
   const [bankTerpilih, setBankTerpilih] = useState<string>('semua');
   const [vouchers, setVouchers] = useState<Voucher[]>([]);
+  const [voucherSaya, setVoucherSaya] = useState<RiwayatVoucherItem[]>([]);
+  const [voucherKonfirmasi, setVoucherKonfirmasi] = useState<Voucher | null>(null);
+  const [menukarVoucher, setMenukarVoucher] = useState(false);
+  const [copiedId, setCopiedId] = useState<string | null>(null);
+
   const [riwayatCair, setRiwayatCair] = useState<Pencairan[]>([]);
   const [logs, setLogs] = useState<LogPoin[]>([]);
   const [loading, setLoading] = useState(true);
@@ -159,6 +172,32 @@ export default function MasyarakatDashboard() {
       .eq('user_id', uid)
       .order('created_at', { ascending: false });
     if (lData) setLogs(lData);
+
+    // Ambil riwayat kode voucher yang pernah ditukar nasabah
+    const { data: rvData, error: rvError } = await supabase
+      .from('riwayat_voucher')
+      .select('*')
+      .eq('user_id', uid)
+      .order('created_at', { ascending: false });
+
+    if (!rvError && rvData) {
+      setVoucherSaya(rvData as RiwayatVoucherItem[]);
+    } else if (lData) {
+      // Cadangan pembacaan kode dari log_poin jika tabel riwayat_voucher belum dijalankan
+      const parsedFromLogs: RiwayatVoucherItem[] = lData
+        .filter((item: LogPoin) => item.jenis_aktivitas.includes('Kode: '))
+        .map((item: LogPoin) => {
+          const match = item.jenis_aktivitas.match(/Tukar Voucher:\s*(.+?)\s*\(Kode:\s*([A-Z0-9-]+)\)/);
+          return {
+            id: item.id,
+            nama_voucher: match?.[1] || item.jenis_aktivitas,
+            kode_voucher: match?.[2] || '-',
+            harga_poin: Math.abs(item.jumlah_poin),
+            created_at: item.created_at,
+          };
+        });
+      setVoucherSaya(parsedFromLogs);
+    }
 
     setLoading(false);
   };
@@ -253,7 +292,7 @@ export default function MasyarakatDashboard() {
     }
   };
 
-  // Deteksi Titik GPS Otomatis + Isi Alamat via OpenStreetMap (Tanpa Google Maps API)
+  // Deteksi Titik GPS Otomatis + Isi Alamat (Tanpa Google Maps API Key)
   const handleDeteksiLokasiOtomatis = () => {
     if (!navigator.geolocation) {
       setNotif({ type: 'err', text: 'Browser Anda tidak mendukung deteksi lokasi GPS.' });
@@ -432,33 +471,62 @@ export default function MasyarakatDashboard() {
     }
   };
 
-  // FR-14: Tukar Poin dengan Voucher Digital
-  const handleTukarVoucher = async (v: Voucher) => {
-    if (!profile) return;
+  // FR-14: Eksekusi Penukaran Voucher Setelah Dikonfirmasi
+  const handleKonfirmasiTukarVoucher = async () => {
+    const v = voucherKonfirmasi;
+    if (!profile || !v) return;
+
     if (v.stok <= 0) {
+      setVoucherKonfirmasi(null);
       setNotif({ type: 'err', text: 'Stok voucher sudah habis.' });
       return;
     }
     if (profile.saldo_poin < v.harga_poin) {
+      setVoucherKonfirmasi(null);
       setNotif({ type: 'err', text: 'Saldo poin tidak cukup untuk menukar voucher ini.' });
       return;
     }
 
-    const sisaPoin = profile.saldo_poin - v.harga_poin;
-    await supabase.from('profiles').update({ saldo_poin: sisaPoin }).eq('id', profile.id);
-    await supabase.from('katalog_voucher').update({ stok: v.stok - 1 }).eq('id', v.id);
-    await supabase.from('log_poin').insert({
-      user_id: profile.id,
-      jenis_aktivitas: `Tukar Voucher: ${v.nama_voucher}`,
-      jumlah_poin: -v.harga_poin,
-    });
+    setMenukarVoucher(true);
 
-    const kodeVoucher = `TP-${Math.random().toString(36).substring(2, 8).toUpperCase()}`;
-    setNotif({
-      type: 'ok',
-      text: `Penukaran berhasil! Kode Voucher Digital Anda: ${kodeVoucher}`,
-    });
-    await loadData();
+    try {
+      const sisaPoin = profile.saldo_poin - v.harga_poin;
+      const kodeVoucher = `TP-${Math.random().toString(36).substring(2, 8).toUpperCase()}`;
+
+      await supabase.from('profiles').update({ saldo_poin: sisaPoin }).eq('id', profile.id);
+      await supabase.from('katalog_voucher').update({ stok: v.stok - 1 }).eq('id', v.id);
+
+      // Simpan kode ke riwayat_voucher agar dapat dilihat kembali kapan saja
+      await supabase.from('riwayat_voucher').insert({
+        user_id: profile.id,
+        voucher_id: String(v.id),
+        nama_voucher: v.nama_voucher,
+        kode_voucher: kodeVoucher,
+        harga_poin: v.harga_poin,
+      });
+
+      // Catat juga pada log_poin beserta kodenya
+      await supabase.from('log_poin').insert({
+        user_id: profile.id,
+        jenis_aktivitas: `Tukar Voucher: ${v.nama_voucher} (Kode: ${kodeVoucher})`,
+        jumlah_poin: -v.harga_poin,
+      });
+
+      setVoucherKonfirmasi(null);
+      setNotif({
+        type: 'ok',
+        text: `Penukaran berhasil! Kode Voucher Digital Anda: ${kodeVoucher} (tersimpan di daftar "Voucher Saya" di bawah).`,
+      });
+      await loadData();
+    } finally {
+      setMenukarVoucher(false);
+    }
+  };
+
+  const handleSalinKode = (id: string, kode: string) => {
+    navigator.clipboard.writeText(kode);
+    setCopiedId(id);
+    setTimeout(() => setCopiedId(null), 2000);
   };
 
   const handleLogout = async () => {
@@ -486,6 +554,63 @@ export default function MasyarakatDashboard() {
 
   return (
     <div className="min-h-screen bg-slate-50 text-slate-800">
+      {/* Modal Konfirmasi Penukaran Voucher */}
+      {voucherKonfirmasi && (
+        <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl border border-slate-200 max-w-md w-full p-6 shadow-xl space-y-4">
+            <div className="space-y-1">
+              <span className="inline-block px-2.5 py-0.5 text-[11px] font-bold bg-amber-100 text-amber-800 rounded">
+                KONFIRMASI PENUKARAN
+              </span>
+              <h3 className="text-lg font-extrabold text-slate-900 pt-1">
+                Apakah Anda yakin ingin menukar voucher ini?
+              </h3>
+              <p className="text-xs text-slate-500">
+                Poin Anda akan langsung dipotong sesuai harga voucher dan penukaran tidak dapat dibatalkan.
+              </p>
+            </div>
+
+            <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-2 text-xs">
+              <div className="flex justify-between">
+                <span className="text-slate-500">Item Voucher:</span>
+                <strong className="text-slate-900 text-right">{voucherKonfirmasi.nama_voucher}</strong>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-slate-500">Biaya Penukaran:</span>
+                <strong className="text-rose-600">
+                  -{voucherKonfirmasi.harga_poin.toLocaleString('id-ID')} Poin
+                </strong>
+              </div>
+              <div className="flex justify-between pt-2 border-t border-slate-200">
+                <span className="text-slate-500">Sisa Saldo Setelah Tukar:</span>
+                <strong className="text-emerald-700">
+                  {((profile?.saldo_poin ?? 0) - voucherKonfirmasi.harga_poin).toLocaleString('id-ID')} Poin
+                </strong>
+              </div>
+            </div>
+
+            <div className="flex gap-3 pt-1">
+              <button
+                type="button"
+                disabled={menukarVoucher}
+                onClick={() => setVoucherKonfirmasi(null)}
+                className="flex-1 py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold rounded-xl transition cursor-pointer"
+              >
+                Batal
+              </button>
+              <button
+                type="button"
+                disabled={menukarVoucher}
+                onClick={handleKonfirmasiTukarVoucher}
+                className="flex-1 py-2.5 bg-emerald-600 hover:bg-emerald-700 disabled:bg-emerald-400 text-white text-xs font-bold rounded-xl transition cursor-pointer"
+              >
+                {menukarVoucher ? 'Memproses...' : 'Ya, Tukar Sekarang'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Header Topbar */}
       <header className="bg-white border-b border-slate-200 sticky top-0 z-40">
         <div className="max-w-6xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between">
@@ -587,6 +712,9 @@ export default function MasyarakatDashboard() {
                 <h2 className="text-base font-extrabold text-slate-900">
                   Pemindaian Sampah AI (3R)
                 </h2>
+                <span className="px-2.5 py-1 text-[11px] font-bold bg-emerald-50 text-emerald-700 rounded-md border border-emerald-200">
+                  FR-01 &amp; FR-02
+                </span>
               </div>
               <p className="text-xs text-slate-500 leading-relaxed">
                 Ambil atau unggah foto sampah terpilah. Sistem AI akan mengidentifikasi kategori 3R dan menambahkannya ke wadah <em>bulking</em> Anda.
@@ -635,7 +763,7 @@ export default function MasyarakatDashboard() {
               <div className="space-y-4">
                 <div className="flex items-center justify-between">
                   <h2 className="text-base font-extrabold text-slate-900">
-                    Status Wadah Bulking
+                    Status Wadah Bulking (FR-12)
                   </h2>
                   <span className="px-2.5 py-1 text-[11px] font-bold uppercase rounded-md bg-amber-100 text-amber-800">
                     {bulking?.status?.replace('_', ' ')}
@@ -788,7 +916,7 @@ export default function MasyarakatDashboard() {
         {activeTab === 'lokasi' && (
           <div className="bg-white rounded-2xl border border-slate-200 p-6 space-y-4">
             <h2 className="text-base font-extrabold text-slate-900">
-              Peta Unit Bank Sampah Terdekat
+              Peta Unit Bank Sampah Terdekat (FR-13)
             </h2>
             <PetaBankSampah />
           </div>
@@ -798,13 +926,13 @@ export default function MasyarakatDashboard() {
         {activeTab === 'reward' && (
           <div className="grid lg:grid-cols-12 gap-6">
             {/* Form Pencairan E-Wallet */}
-            <div className="lg:col-span-5 bg-white rounded-2xl border border-slate-200 p-6 space-y-5">
+            <div className="lg:col-span-5 bg-white rounded-2xl border border-slate-200 p-6 space-y-5 h-fit">
               <div>
                 <h2 className="text-base font-extrabold text-slate-900">
-                  Pencairan Saldo E-Wallet
+                  Pencairan Saldo E-Wallet (FR-07)
                 </h2>
                 <p className="text-xs text-slate-500 mt-1">
-                  Minimum penukaran 10.000 poin. Dana dicairkan setelah divalidasi oleh Admin.
+                  Minimum penukaran 10.000 poin. Dana dicairkan setelah validasi log oleh Admin (BR-02).
                 </p>
               </div>
 
@@ -890,46 +1018,104 @@ export default function MasyarakatDashboard() {
               </div>
             </div>
 
-            {/* Katalog Voucher Digital */}
-            <div className="lg:col-span-7 bg-white rounded-2xl border border-slate-200 p-6 space-y-4">
-              <div>
-                <h2 className="text-base font-extrabold text-slate-900">
-                  Katalog Voucher Digital
-                </h2>
-                <p className="text-xs text-slate-500 mt-1">
-                  Penukaran voucher langsung memotong poin dan menerbitkan kode voucher secara instan.
-                </p>
+            {/* Katalog Voucher Digital & Daftar Voucher Saya */}
+            <div className="lg:col-span-7 space-y-6">
+              {/* Katalog Voucher */}
+              <div className="bg-white rounded-2xl border border-slate-200 p-6 space-y-4">
+                <div>
+                  <h2 className="text-base font-extrabold text-slate-900">
+                    Katalog Voucher Digital (FR-14)
+                  </h2>
+                  <p className="text-xs text-slate-500 mt-1">
+                    Pilih voucher di bawah ini. Sistem akan menampilkan konfirmasi sebelum poin Anda ditukar.
+                  </p>
+                </div>
+
+                {vouchers.length === 0 ? (
+                  <div className="p-8 text-center rounded-xl bg-slate-50 border border-dashed border-slate-300 text-xs text-slate-500">
+                    Belum ada voucher tersedia di katalog. Admin dapat menambahkan voucher dari Dashboard Admin.
+                  </div>
+                ) : (
+                  <div className="grid sm:grid-cols-2 gap-4">
+                    {vouchers.map((v) => (
+                      <div key={v.id} className="p-4 rounded-xl border border-slate-200 flex flex-col justify-between gap-3">
+                        <div>
+                          <span className="text-[11px] font-bold px-2 py-0.5 rounded bg-emerald-50 text-emerald-700">
+                            Sisa Stok: {v.stok}
+                          </span>
+                          <h3 className="font-bold text-slate-900 text-sm mt-2">{v.nama_voucher}</h3>
+                          <p className="text-emerald-700 font-extrabold text-base mt-1">
+                            {v.harga_poin.toLocaleString('id-ID')} Poin
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          disabled={v.stok <= 0 || (profile?.saldo_poin ?? 0) < v.harga_poin}
+                          onClick={() => setVoucherKonfirmasi(v)}
+                          className="w-full py-2 bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-200 disabled:text-slate-400 text-white text-xs font-bold rounded-lg transition cursor-pointer"
+                        >
+                          {v.stok <= 0 ? 'Stok Habis' : 'Tukar Voucher'}
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
 
-              {vouchers.length === 0 ? (
-                <div className="p-8 text-center rounded-xl bg-slate-50 border border-dashed border-slate-300 text-xs text-slate-500">
-                  Belum ada voucher tersedia di katalog. Admin dapat menambahkan voucher dari Dashboard Admin.
+              {/* Riwayat Kode Voucher Saya (Agar Bisa Dilihat Kembali Kapan Saja) */}
+              <div className="bg-white rounded-2xl border border-slate-200 p-6 space-y-4">
+                <div className="flex items-center justify-between">
+                  <div>
+                    <h2 className="text-base font-extrabold text-slate-900">
+                      Voucher Saya (Kode Tersimpan)
+                    </h2>
+                    <p className="text-xs text-slate-500 mt-0.5">
+                      Daftar seluruh kode voucher yang pernah Anda tukarkan.
+                    </p>
+                  </div>
+                  <span className="px-2.5 py-1 text-xs font-bold bg-emerald-50 text-emerald-700 rounded-lg">
+                    {voucherSaya.length} Voucher
+                  </span>
                 </div>
-              ) : (
-                <div className="grid sm:grid-cols-2 gap-4">
-                  {vouchers.map((v) => (
-                    <div key={v.id} className="p-4 rounded-xl border border-slate-200 flex flex-col justify-between gap-3">
-                      <div>
-                        <span className="text-[11px] font-bold px-2 py-0.5 rounded bg-emerald-50 text-emerald-700">
-                          Sisa Stok: {v.stok}
-                        </span>
-                        <h3 className="font-bold text-slate-900 text-sm mt-2">{v.nama_voucher}</h3>
-                        <p className="text-emerald-700 font-extrabold text-base mt-1">
-                          {v.harga_poin.toLocaleString('id-ID')} Poin
-                        </p>
-                      </div>
-                      <button
-                        type="button"
-                        disabled={v.stok <= 0 || (profile?.saldo_poin ?? 0) < v.harga_poin}
-                        onClick={() => handleTukarVoucher(v)}
-                        className="w-full py-2 bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-200 disabled:text-slate-400 text-white text-xs font-bold rounded-lg transition cursor-pointer"
+
+                {voucherSaya.length === 0 ? (
+                  <p className="text-xs text-slate-400">
+                    Anda belum memiliki voucher yang ditukar.
+                  </p>
+                ) : (
+                  <div className="space-y-2.5">
+                    {voucherSaya.map((item) => (
+                      <div
+                        key={item.id}
+                        className="p-3.5 rounded-xl bg-emerald-50/50 border border-emerald-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
                       >
-                        {v.stok <= 0 ? 'Stok Habis' : 'Tukar Voucher'}
-                      </button>
-                    </div>
-                  ))}
-                </div>
-              )}
+                        <div>
+                          <p className="font-bold text-xs sm:text-sm text-slate-900">
+                            {item.nama_voucher}
+                          </p>
+                          <p className="text-[11px] text-slate-500 mt-0.5">
+                            Ditukar: {new Date(item.created_at).toLocaleString('id-ID')} &bull;{' '}
+                            {item.harga_poin.toLocaleString('id-ID')} Poin
+                          </p>
+                        </div>
+
+                        <div className="flex items-center gap-2">
+                          <code className="px-3 py-1.5 rounded-lg bg-white border border-emerald-300 font-mono text-xs font-extrabold text-emerald-800 tracking-wider">
+                            {item.kode_voucher}
+                          </code>
+                          <button
+                            type="button"
+                            onClick={() => handleSalinKode(item.id, item.kode_voucher)}
+                            className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold rounded-lg transition cursor-pointer shrink-0"
+                          >
+                            {copiedId === item.id ? 'Tersalin!' : 'Salin Kode'}
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
             </div>
           </div>
         )}
