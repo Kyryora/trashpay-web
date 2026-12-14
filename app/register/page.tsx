@@ -13,39 +13,78 @@ export default function RegisterPage() {
   const [role, setRole] = useState<'masyarakat' | 'bank_sampah'>('masyarakat');
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
+  const [successMsg, setSuccessMsg] = useState('');
 
   const handleRegister = async (e: React.FormEvent) => {
     e.preventDefault();
     setLoading(true);
     setErrorMsg('');
+    setSuccessMsg('');
 
     try {
+      const cleanNama = nama.trim();
+      const cleanEmail = email.trim();
+
       const { data, error } = await supabase.auth.signUp({
-        email,
+        email: cleanEmail,
         password,
         options: {
-          data: { nama, role },
+          data: { nama: cleanNama, role },
         },
       });
 
       if (error) throw error;
 
+      // Deteksi jika email sudah terdaftar saat mode konfirmasi email aktif
+      if (data.user && Array.isArray(data.user.identities) && data.user.identities.length === 0) {
+        throw new Error('Email ini sudah terdaftar. Silakan langsung masuk di halaman Login.');
+      }
+
       if (data.user) {
-        const { error: profileError } = await supabase.from('profiles').upsert({
-          id: data.user.id,
-          nama,
-          role,
-          saldo_poin: 0,
-          status_verifikasi: true,
-        });
+        // Jika sesi langsung aktif (Confirm Email nonaktif), simpan profil & arahkan ke dashboard
+        if (data.session) {
+          const { error: profileError } = await supabase.from('profiles').upsert({
+            id: data.user.id,
+            nama: cleanNama,
+            role,
+            saldo_poin: 0,
+            status_verifikasi: true,
+          });
 
-        if (profileError) throw profileError;
+          if (profileError) {
+            throw new Error(profileError.message);
+          }
 
-        router.push(role === 'bank_sampah' ? '/dashboard/bank-sampah' : '/dashboard/masyarakat');
+          setSuccessMsg(
+            `Akun atas nama "${cleanNama}" berhasil didaftarkan! Mengalihkan ke dashboard...`
+          );
+
+          setTimeout(() => {
+            router.push(role === 'bank_sampah' ? '/dashboard/bank-sampah' : '/dashboard/masyarakat');
+          }, 1200);
+        } else {
+          // Jika sesi menunggu konfirmasi email, profil dibuat otomatis oleh trigger database
+          setSuccessMsg(
+            `Pendaftaran "${cleanNama}" berhasil! Silakan cek email untuk verifikasi (jika diperlukan), lalu masuk melalui halaman Login.`
+          );
+          setNama('');
+          setEmail('');
+          setPassword('');
+        }
       }
     } catch (err: unknown) {
-      const message = err instanceof Error ? err.message : 'Gagal mendaftarkan akun.';
-      setErrorMsg(message);
+      const rawMessage =
+        err instanceof Error
+          ? err.message
+          : typeof err === 'object' && err !== null && 'message' in err
+          ? String((err as { message: unknown }).message)
+          : 'Gagal mendaftarkan akun.';
+
+      if (rawMessage.toLowerCase().includes('user already registered')) {
+        setErrorMsg('Email ini sudah terdaftar. Silakan langsung masuk melalui halaman Login.');
+      } else {
+        setErrorMsg(rawMessage);
+      }
     } finally {
       setLoading(false);
     }
@@ -112,6 +151,18 @@ export default function RegisterPage() {
           {errorMsg && (
             <div className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-medium">
               {errorMsg}
+            </div>
+          )}
+
+          {successMsg && (
+            <div className="p-3.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-semibold space-y-2">
+              <p>{successMsg}</p>
+              <Link
+                href="/login"
+                className="inline-block px-3 py-1.5 rounded-lg bg-emerald-600 text-white font-bold hover:bg-emerald-700 transition"
+              >
+                Lanjut ke Halaman Login &rarr;
+              </Link>
             </div>
           )}
 

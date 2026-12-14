@@ -1,11 +1,10 @@
 'use client';
 
 import dynamic from 'next/dynamic';
-import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useEffect, useState } from 'react';
-import ToastNotif, { ToastData } from '../../../components/ToastNotif';
 import LogoutConfirmModal from '../../../components/LogoutConfirm';
+import ToastNotif, { ToastData } from '../../../components/ToastNotif';
 import { supabase } from '../../../lib/supabase';
 
 const PetaBankSampah = dynamic(() => import('../../../components/PetaBankSampah'), {
@@ -15,6 +14,7 @@ const PetaBankSampah = dynamic(() => import('../../../components/PetaBankSampah'
 interface Profile {
   id: string;
   nama: string;
+  email?: string;
   alamat?: string | null;
   latitude?: number | null;
   longitude?: number | null;
@@ -125,14 +125,43 @@ export default function MasyarakatDashboard() {
       return;
     }
 
+    // BAGIAN 1A: Ambil profil & auto-pulihkan jika akun lama belum punya baris profiles
     const uid = authData.user.id;
-    const { data: prof } = await supabase.from('profiles').select('*').eq('id', uid).single();
+    const emailUser = authData.user.email || '';
+    const fallbackNama =
+      authData.user.user_metadata?.nama ||
+      (emailUser ? emailUser.split('@')[0] : 'Nasabah');
+
+    let { data: prof } = await supabase.from('profiles').select('*').eq('id', uid).maybeSingle();
+
+    if (!prof) {
+      const { data: createdProf } = await supabase
+        .from('profiles')
+        .upsert({
+          id: uid,
+          nama: fallbackNama,
+          role: authData.user.user_metadata?.role || 'masyarakat',
+          saldo_poin: 0,
+        })
+        .select()
+        .maybeSingle();
+      prof = createdProf;
+    }
+
     if (prof) {
-      setProfile(prof);
+      setProfile({ ...prof, email: emailUser });
       setAlamat(prof.alamat || '');
       if (prof.latitude && prof.longitude) {
         setKoordinat({ lat: prof.latitude, lng: prof.longitude });
       }
+    } else {
+      setProfile({
+        id: uid,
+        nama: fallbackNama,
+        email: emailUser,
+        saldo_poin: 0,
+        status_verifikasi: true,
+      });
     }
 
     const { data: listBank } = await supabase
@@ -157,8 +186,9 @@ export default function MasyarakatDashboard() {
       .limit(1)
       .maybeSingle();
 
+    // BAGIAN 1B: Tampilkan pesan jika pembuatan wadah bulking gagal di database
     if (!activeBulk) {
-      const { data: newBulk } = await supabase
+      const { data: newBulk, error: bulkErr } = await supabase
         .from('wadah_bulking')
         .insert({
           user_id: uid,
@@ -167,31 +197,53 @@ export default function MasyarakatDashboard() {
           status: 'mengumpulkan',
         })
         .select()
-        .single();
+        .maybeSingle();
+
+      if (bulkErr) {
+        setNotif({
+          type: 'err',
+          title: 'Wadah Bulking Gagal Dibuat',
+          text: `Database menolak pembuatan wadah: ${bulkErr.message}`,
+        });
+      }
       activeBulk = newBulk;
     }
     setBulking(activeBulk);
 
-    // Muat preview foto sampah yang tersimpan untuk wadah bulking aktif
+    // Muat preview foto sampah yang tersimpan untuk wadah bulking aktif milik user ini
     if (activeBulk?.id) {
+      const storageKey = `trashpay_scan_photos_${uid}_${activeBulk.id}`;
       try {
-        const savedPhotos = localStorage.getItem(`trashpay_scan_photos_${activeBulk.id}`);
-        if (savedPhotos) {
-          const parsed: ScannedPhotoItem[] = JSON.parse(savedPhotos);
-          setRiwayatScanFoto(parsed);
-          if (parsed.length > 0 && !scanResult) {
-            setScanResult({
-              fotoUrl: parsed[0].fotoUrl,
-              jenis_sampah: parsed[0].jenis_sampah,
-              kategori_3r: parsed[0].kategori_3r,
-              estimasi_berat_gram: parsed[0].estimasi_berat_gram,
-            });
-          }
-        } else {
+        // Hapus sisa cache format lama jika masih ada di browser
+        localStorage.removeItem(`trashpay_scan_photos_${activeBulk.id}`);
+
+        if ((activeBulk.total_estimasi_berat || 0) === 0) {
+          localStorage.removeItem(storageKey);
           setRiwayatScanFoto([]);
+          setScanResult(null);
+        } else {
+          const savedPhotos = localStorage.getItem(storageKey);
+          if (savedPhotos) {
+            const parsed: ScannedPhotoItem[] = JSON.parse(savedPhotos);
+            setRiwayatScanFoto(parsed);
+            if (parsed.length > 0) {
+              setScanResult({
+                fotoUrl: parsed[0].fotoUrl,
+                jenis_sampah: parsed[0].jenis_sampah,
+                kategori_3r: parsed[0].kategori_3r,
+                estimasi_berat_gram: parsed[0].estimasi_berat_gram,
+              });
+            } else {
+              setScanResult(null);
+            }
+          } else {
+            setRiwayatScanFoto([]);
+            setScanResult(null);
+          }
         }
       } catch {
-        // Abaikan jika localStorage tidak tersedia
+        setRiwayatScanFoto([]);
+        setScanResult(null);
       }
     }
 
@@ -283,10 +335,20 @@ export default function MasyarakatDashboard() {
     });
   };
 
-  // FR-01, FR-02, FR-11, FR-12: Pemindaian Foto Sampah ke AI & Akumulasi Bulking
+  // BAGIAN 2: Pemindaian Foto Sampah ke AI & Akumulasi Bulking (dengan notif jika bulking null)
   const handleUploadFoto = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
-    if (!file || !bulking) return;
+    if (!file) return;
+
+    if (!bulking) {
+      setNotif({
+        type: 'err',
+        title: 'Wadah Bulking Belum Siap',
+        text: 'Data wadah bulking belum tersedia di database. Pastikan SQL Trigger & Policy RLS di Supabase sudah dijalankan.',
+      });
+      e.target.value = '';
+      return;
+    }
 
     const tempPreview = URL.createObjectURL(file);
     setScanningPreviewUrl(tempPreview);
@@ -329,10 +391,12 @@ export default function MasyarakatDashboard() {
       const updatedRiwayatFoto = [itemFotoBaru, ...riwayatScanFoto];
       setRiwayatScanFoto(updatedRiwayatFoto);
       try {
-        localStorage.setItem(
-          `trashpay_scan_photos_${bulking.id}`,
-          JSON.stringify(updatedRiwayatFoto)
-        );
+        if (profile?.id) {
+          localStorage.setItem(
+            `trashpay_scan_photos_${profile.id}_${bulking.id}`,
+            JSON.stringify(updatedRiwayatFoto)
+          );
+        }
       } catch {
         // Abaikan jika kapasitas penyimpanan browser penuh
       }
@@ -451,7 +515,7 @@ export default function MasyarakatDashboard() {
     }
   };
 
-  // FR-03 & FR-08: Pilih Metode Penyerahan & Tujuan Bank Sampah
+  // Pilih Metode Penyerahan & Tujuan Bank Sampah
   const handleAjukanPenyerahan = async (metode: 'dijemput' | 'antar_sendiri') => {
     if (!bulking) return;
 
@@ -512,7 +576,7 @@ export default function MasyarakatDashboard() {
     await loadData();
   };
 
-  // FR-07: Pengajuan Pencairan Reward E-Wallet (BR-02)
+  // Pengajuan Pencairan Reward E-Wallet
   const handleAjukanCair = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!profile) return;
@@ -547,7 +611,7 @@ export default function MasyarakatDashboard() {
     }
   };
 
-  // FR-14: Eksekusi Penukaran Voucher Setelah Dikonfirmasi
+  // Eksekusi Penukaran Voucher Setelah Dikonfirmasi
   const handleKonfirmasiTukarVoucher = async () => {
     const v = voucherKonfirmasi;
     if (!profile || !v) return;
@@ -753,7 +817,7 @@ export default function MasyarakatDashboard() {
         </div>
       )}
 
-      {/* Header Topbar */}
+      {/* BAGIAN 3: Header Topbar (Nama & Email User selalu tampil) */}
       <header className="bg-white border-b border-slate-200 sticky top-0 z-40">
         <div className="max-w-6xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between">
           <div className="flex items-center gap-3">
@@ -769,17 +833,20 @@ export default function MasyarakatDashboard() {
             </span>
           </div>
 
-          <div className="flex items-center gap-4">
-            <div className="text-right hidden sm:block">
-              <p className="text-xs font-bold text-slate-900">{profile?.nama || 'Nasabah'}</p>
+          <div className="flex items-center gap-3 sm:gap-4">
+            <div className="text-right">
+              <p className="text-xs font-bold text-slate-900 max-w-[140px] sm:max-w-none truncate">
+                {profile?.nama || 'Nasabah'}
+              </p>
               <p className="text-[11px] text-emerald-600 font-semibold">
-                Saldo: {(profile?.saldo_poin ?? 0).toLocaleString('id-ID')} Poin
+                {profile?.email ? `${profile.email} • ` : ''}
+                {(profile?.saldo_poin ?? 0).toLocaleString('id-ID')} Poin
               </p>
             </div>
             <button
               type="button"
               onClick={() => setLogoutTarget('login')}
-              className="px-3.5 py-1.5 text-xs font-semibold text-rose-600 bg-rose-50 hover:bg-rose-100 rounded-lg border border-rose-200 transition cursor-pointer"
+              className="px-3.5 py-1.5 text-xs font-semibold text-rose-600 bg-rose-50 hover:bg-rose-100 rounded-lg border border-rose-200 transition cursor-pointer shrink-0"
             >
               Keluar
             </button>
@@ -792,7 +859,7 @@ export default function MasyarakatDashboard() {
         <div className="bg-linear-to-r from-emerald-700 to-teal-700 text-white rounded-2xl p-6 shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div>
             <p className="text-xs font-semibold text-emerald-100 uppercase tracking-wider">
-              Selamat Datang, {profile?.nama}
+              Selamat Datang, {profile?.nama || 'Nasabah'}
             </p>
             <h1 className="text-2xl sm:text-3xl font-extrabold mt-1">
               {(profile?.saldo_poin ?? 0).toLocaleString('id-ID')}{' '}
