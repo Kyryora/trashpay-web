@@ -11,9 +11,55 @@ export default function RegisterPage() {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [role, setRole] = useState<'masyarakat' | 'bank_sampah'>('masyarakat');
+
+  // Lokasi otomatis khusus pendaftaran unit Bank Sampah
+  const [alamatUnit, setAlamatUnit] = useState('');
+  const [koordinatUnit, setKoordinatUnit] = useState<{ lat: number; lng: number } | null>(null);
+  const [detectingLoc, setDetectingLoc] = useState(false);
+
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
   const [successMsg, setSuccessMsg] = useState('');
+
+  const handleDeteksiLokasiDaftar = () => {
+    if (!navigator.geolocation) {
+      setErrorMsg('Browser tidak mendukung deteksi GPS otomatis.');
+      return;
+    }
+
+    setDetectingLoc(true);
+    setErrorMsg('');
+
+    navigator.geolocation.getCurrentPosition(
+      async (pos) => {
+        const lat = Number(pos.coords.latitude.toFixed(6));
+        const lng = Number(pos.coords.longitude.toFixed(6));
+        setKoordinatUnit({ lat, lng });
+
+        try {
+          const res = await fetch(
+            `https://api.bigdatacloud.net/data/reverse-geocode-client?latitude=${lat}&longitude=${lng}&localityLanguage=id`
+          );
+          const geo = await res.json();
+          const bagian = [geo?.locality, geo?.city, geo?.principalSubdivision].filter(Boolean);
+          if (bagian.length > 0) {
+            setAlamatUnit(bagian.join(', '));
+          } else if (!alamatUnit) {
+            setAlamatUnit(`Lokasi Unit (${lat}, ${lng})`);
+          }
+        } catch {
+          if (!alamatUnit) setAlamatUnit(`Lokasi Unit (${lat}, ${lng})`);
+        } finally {
+          setDetectingLoc(false);
+        }
+      },
+      () => {
+        setDetectingLoc(false);
+        setErrorMsg('Gagal mengakses GPS. Ketik nama alamat unit Anda, sistem akan mencarinya otomatis saat daftar.');
+      },
+      { enableHighAccuracy: true, timeout: 10000 }
+    );
+  };
 
   const handleRegister = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -24,36 +70,64 @@ export default function RegisterPage() {
     try {
       const cleanNama = nama.trim();
       const cleanEmail = email.trim();
+      let finalAlamat = alamatUnit.trim();
+      let finalLat = koordinatUnit?.lat ?? null;
+      let finalLng = koordinatUnit?.lng ?? null;
+
+      // Jika peran Bank Sampah mengisi alamat teks tanpa klik GPS, cari koordinatnya otomatis
+      if (role === 'bank_sampah' && finalAlamat && (finalLat === null || finalLng === null)) {
+        try {
+          const geoRes = await fetch(
+            `https://nominatim.openstreetmap.org/search?format=json&limit=1&q=${encodeURIComponent(
+              finalAlamat
+            )}`
+          );
+          const geoData = await geoRes.json();
+          if (Array.isArray(geoData) && geoData.length > 0) {
+            finalLat = Number(Number(geoData[0].lat).toFixed(6));
+            finalLng = Number(Number(geoData[0].lon).toFixed(6));
+            finalAlamat = geoData[0].display_name || finalAlamat;
+          }
+        } catch {
+          // Lanjutkan pendaftaran meski geocoding gagal
+        }
+      }
 
       const { data, error } = await supabase.auth.signUp({
         email: cleanEmail,
         password,
         options: {
-          data: { nama: cleanNama, role },
+          data: {
+            nama: cleanNama,
+            role,
+            alamat: role === 'bank_sampah' ? finalAlamat : '',
+            latitude: role === 'bank_sampah' && finalLat !== null ? String(finalLat) : '',
+            longitude: role === 'bank_sampah' && finalLng !== null ? String(finalLng) : '',
+          },
         },
       });
 
       if (error) throw error;
 
-      // Deteksi jika email sudah terdaftar saat mode konfirmasi email aktif
       if (data.user && Array.isArray(data.user.identities) && data.user.identities.length === 0) {
         throw new Error('Email ini sudah terdaftar. Silakan langsung masuk di halaman Login.');
       }
 
       if (data.user) {
-        // Jika sesi langsung aktif (Confirm Email nonaktif), simpan profil & arahkan ke dashboard
         if (data.session) {
           const { error: profileError } = await supabase.from('profiles').upsert({
             id: data.user.id,
             nama: cleanNama,
+            email: cleanEmail,
             role,
+            alamat: role === 'bank_sampah' ? finalAlamat || null : null,
+            latitude: role === 'bank_sampah' ? finalLat : null,
+            longitude: role === 'bank_sampah' ? finalLng : null,
             saldo_poin: 0,
             status_verifikasi: true,
           });
 
-          if (profileError) {
-            throw new Error(profileError.message);
-          }
+          if (profileError) throw new Error(profileError.message);
 
           setSuccessMsg(
             `Akun atas nama "${cleanNama}" berhasil didaftarkan! Mengalihkan ke dashboard...`
@@ -63,13 +137,14 @@ export default function RegisterPage() {
             router.push(role === 'bank_sampah' ? '/dashboard/bank-sampah' : '/dashboard/masyarakat');
           }, 1200);
         } else {
-          // Jika sesi menunggu konfirmasi email, profil dibuat otomatis oleh trigger database
           setSuccessMsg(
             `Pendaftaran "${cleanNama}" berhasil! Silakan cek email untuk verifikasi (jika diperlukan), lalu masuk melalui halaman Login.`
           );
           setNama('');
           setEmail('');
           setPassword('');
+          setAlamatUnit('');
+          setKoordinatUnit(null);
         }
       }
     } catch (err: unknown) {
@@ -213,6 +288,41 @@ export default function RegisterPage() {
                 className="w-full px-3.5 py-2.5 text-sm rounded-xl border border-slate-300 focus:outline-none focus:border-emerald-600"
               />
             </div>
+
+            {/* Lokasi Otomatis Khusus Bank Sampah */}
+            {role === 'bank_sampah' && (
+              <div className="p-3.5 rounded-xl bg-emerald-50/60 border border-emerald-200 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <label className="text-xs font-bold text-slate-800">
+                    Lokasi Unit Bank Sampah
+                  </label>
+                  <button
+                    type="button"
+                    onClick={handleDeteksiLokasiDaftar}
+                    disabled={detectingLoc}
+                    className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:bg-emerald-400 text-white text-[11px] font-bold transition cursor-pointer"
+                  >
+                    {detectingLoc ? 'Mendeteksi...' : 'Deteksi GPS Otomatis'}
+                  </button>
+                </div>
+                <input
+                  type="text"
+                  required
+                  value={alamatUnit}
+                  onChange={(e) => {
+                    setAlamatUnit(e.target.value);
+                    setKoordinatUnit(null);
+                  }}
+                  placeholder="Klik GPS di atas atau ketik nama jalan/kelurahan..."
+                  className="w-full px-3 py-2 text-xs rounded-xl border border-slate-300 bg-white focus:outline-none focus:border-emerald-600"
+                />
+                {koordinatUnit && (
+                  <p className="text-[11px] text-emerald-700 font-semibold">
+                    ✓ Titik lokasi unit terkunci otomatis
+                  </p>
+                )}
+              </div>
+            )}
 
             <div>
               <label className="block text-xs font-bold text-slate-700 mb-1.5">

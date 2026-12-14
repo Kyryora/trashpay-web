@@ -34,6 +34,14 @@ interface Bulking {
 interface BankSampahOption {
   id: string;
   nama: string;
+  alamat?: string | null;
+  latitude?: number | null;
+  longitude?: number | null;
+}
+
+interface BankSampahDenganJarak extends BankSampahOption {
+  jarakKm: number | null;
+  estimasiMenit: number | null;
 }
 
 interface Voucher {
@@ -74,6 +82,24 @@ interface ScannedPhotoItem {
   kategori_3r: string;
   estimasi_berat_gram: number;
   waktu: string;
+  catatan_validasi?: string;
+  mode_komparasi?: boolean;
+  isScanOnly?: boolean;
+}
+
+function hitungJarakRuteKm(lat1: number, lon1: number, lat2: number, lon2: number): number {
+  const R = 6371;
+  const dLat = ((lat2 - lat1) * Math.PI) / 180;
+  const dLon = ((lon2 - lon1) * Math.PI) / 180;
+  const a =
+    Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+    Math.cos((lat1 * Math.PI) / 180) *
+      Math.cos((lat2 * Math.PI) / 180) *
+      Math.sin(dLon / 2) *
+      Math.sin(dLon / 2);
+  const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+  const jarakLurus = R * c;
+  return Number((jarakLurus * 1.3).toFixed(1));
 }
 
 export default function MasyarakatDashboard() {
@@ -100,14 +126,24 @@ export default function MasyarakatDashboard() {
   const [logoutTarget, setLogoutTarget] = useState<'login' | 'beranda' | null>(null);
   const [loggingOut, setLoggingOut] = useState(false);
 
-  // State Pemindaian AI, Preview Foto & Toast Notifikasi
+  // State 2 Mode Pemindaian AI ('scan_only' = Pemindaian Saja, 'bulking' = Mode Bulking)
+  const [scanMode, setScanMode] = useState<'scan_only' | 'bulking'>('scan_only');
   const [scanning, setScanning] = useState(false);
+  const [deletingFotoId, setDeletingFotoId] = useState<string | null>(null);
   const [scanningPreviewUrl, setScanningPreviewUrl] = useState<string | null>(null);
+
+  // Hasil & Riwayat khusus Mode 1: Pemindaian Saja (tidak menambah progress bulking)
+  const [scanOnlyResult, setScanOnlyResult] = useState<ScannedPhotoItem | null>(null);
+  const [riwayatScanOnlyFoto, setRiwayatScanOnlyFoto] = useState<ScannedPhotoItem[]>([]);
+
+  // Hasil & Riwayat khusus Mode 2: Mode Bulking (otomatis menghitung progress bulking)
   const [scanResult, setScanResult] = useState<{
     fotoUrl?: string;
     jenis_sampah: string;
     kategori_3r: string;
     estimasi_berat_gram: number;
+    catatan_validasi?: string;
+    mode_komparasi?: boolean;
   } | null>(null);
   const [riwayatScanFoto, setRiwayatScanFoto] = useState<ScannedPhotoItem[]>([]);
   const [previewFotoModal, setPreviewFotoModal] = useState<ScannedPhotoItem | null>(null);
@@ -125,7 +161,6 @@ export default function MasyarakatDashboard() {
       return;
     }
 
-    // BAGIAN 1A: Ambil profil & auto-pulihkan jika akun lama belum punya baris profiles
     const uid = authData.user.id;
     const emailUser = authData.user.email || '';
     const fallbackNama =
@@ -151,8 +186,20 @@ export default function MasyarakatDashboard() {
     if (prof) {
       setProfile({ ...prof, email: emailUser });
       setAlamat(prof.alamat || '');
-      if (prof.latitude && prof.longitude) {
+      if (typeof prof.latitude === 'number' && typeof prof.longitude === 'number') {
         setKoordinat({ lat: prof.latitude, lng: prof.longitude });
+      } else if (typeof window !== 'undefined' && navigator.geolocation) {
+        navigator.geolocation.getCurrentPosition(
+          (pos) => {
+            const lat = Number(pos.coords.latitude.toFixed(6));
+            const lng = Number(pos.coords.longitude.toFixed(6));
+            setKoordinat((prev) => prev ?? { lat, lng });
+          },
+          () => {
+            // Abaikan jika browser belum memberi izin otomatis
+          },
+          { enableHighAccuracy: false, timeout: 6000 }
+        );
       }
     } else {
       setProfile({
@@ -164,9 +211,22 @@ export default function MasyarakatDashboard() {
       });
     }
 
+    // Muat riwayat foto Mode 1 (Pemindaian Saja) dari penyimpanan lokal
+    try {
+      const savedScanOnly = localStorage.getItem(`trashpay_scan_only_${uid}`);
+      if (savedScanOnly) {
+        const parsedScanOnly: ScannedPhotoItem[] = JSON.parse(savedScanOnly);
+        setRiwayatScanOnlyFoto(parsedScanOnly);
+        setScanOnlyResult(parsedScanOnly[0] || null);
+      }
+    } catch {
+      setRiwayatScanOnlyFoto([]);
+      setScanOnlyResult(null);
+    }
+
     const { data: listBank } = await supabase
       .from('profiles')
-      .select('id, nama')
+      .select('id, nama, alamat, latitude, longitude')
       .eq('role', 'bank_sampah');
     if (listBank) setDaftarBankSampah(listBank);
 
@@ -186,7 +246,6 @@ export default function MasyarakatDashboard() {
       .limit(1)
       .maybeSingle();
 
-    // BAGIAN 1B: Tampilkan pesan jika pembuatan wadah bulking gagal di database
     if (!activeBulk) {
       const { data: newBulk, error: bulkErr } = await supabase
         .from('wadah_bulking')
@@ -214,7 +273,6 @@ export default function MasyarakatDashboard() {
     if (activeBulk?.id) {
       const storageKey = `trashpay_scan_photos_${uid}_${activeBulk.id}`;
       try {
-        // Hapus sisa cache format lama jika masih ada di browser
         localStorage.removeItem(`trashpay_scan_photos_${activeBulk.id}`);
 
         if ((activeBulk.total_estimasi_berat || 0) === 0) {
@@ -232,6 +290,8 @@ export default function MasyarakatDashboard() {
                 jenis_sampah: parsed[0].jenis_sampah,
                 kategori_3r: parsed[0].kategori_3r,
                 estimasi_berat_gram: parsed[0].estimasi_berat_gram,
+                catatan_validasi: parsed[0].catatan_validasi,
+                mode_komparasi: parsed[0].mode_komparasi,
               });
             } else {
               setScanResult(null);
@@ -335,16 +395,16 @@ export default function MasyarakatDashboard() {
     });
   };
 
-  // BAGIAN 2: Pemindaian Foto Sampah ke AI & Akumulasi Bulking (dengan notif jika bulking null)
+  // Pemindaian Foto Sampah AI (Menyesuaikan Mode 1: Scan Only atau Mode 2: Bulking)
   const handleUploadFoto = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
 
-    if (!bulking) {
+    if (scanMode === 'bulking' && !bulking) {
       setNotif({
         type: 'err',
         title: 'Wadah Bulking Belum Siap',
-        text: 'Data wadah bulking belum tersedia di database. Pastikan SQL Trigger & Policy RLS di Supabase sudah dijalankan.',
+        text: 'Data wadah bulking belum tersedia di database.',
       });
       e.target.value = '';
       return;
@@ -359,26 +419,88 @@ export default function MasyarakatDashboard() {
       const { blob: compressedBlob, dataUrl } = await compressImage(file);
       const formData = new FormData();
       formData.append('file', compressedBlob, 'sampah.jpg');
+      formData.append('mode', scanMode);
+
+      const fotoTerakhir = scanMode === 'bulking' ? riwayatScanFoto[0] : undefined;
+      if (scanMode === 'bulking' && fotoTerakhir?.fotoUrl && bulking) {
+        const prevRes = await fetch(fotoTerakhir.fotoUrl);
+        const prevBlob = await prevRes.blob();
+        formData.append('foto_sebelumnya', prevBlob, 'sampah-sebelumnya.jpg');
+        formData.append('jenis_sebelumnya', fotoTerakhir.jenis_sampah);
+        formData.append('berat_sebelumnya', String(bulking.total_estimasi_berat || 0));
+      }
 
       const res = await fetch('/api/scan-sampah', {
         method: 'POST',
         body: formData,
-        signal: AbortSignal.timeout(20000),
+        signal: AbortSignal.timeout(22000),
       });
       const data = await res.json();
 
-      if (!res.ok || data.error) {
-        throw new Error(data.error || 'Foto kurang jelas atau gagal dianalisis AI.');
+      if (!res.ok || data.valid === false || data.error) {
+        throw new Error(
+          data.error ||
+            (scanMode === 'scan_only'
+              ? 'Foto gagal dianalisis AI. Pastikan objek sampah terlihat jelas.'
+              : 'Foto ditolak AI: tidak terdeteksi penambahan sampah di dalam wadah.')
+        );
       }
 
       const estimasiBerat = Number(data.estimasi_berat_gram || 150);
+      const waktuSekarang = new Date().toLocaleTimeString('id-ID', {
+        hour: '2-digit',
+        minute: '2-digit',
+      });
+
+      // CABANG 1: MODE PEMINDAIAN SAJA (Tidak menambah progress wadah bulking)
+      if (scanMode === 'scan_only') {
+        const itemScanOnlyBaru: ScannedPhotoItem = {
+          id: `scanonly-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
+          fotoUrl: dataUrl,
+          jenis_sampah: data.jenis_sampah,
+          kategori_3r: data.kategori_3r,
+          estimasi_berat_gram: estimasiBerat,
+          waktu: waktuSekarang,
+          catatan_validasi: data.catatan_validasi,
+          isScanOnly: true,
+        };
+
+        const updatedScanOnlyList = [itemScanOnlyBaru, ...riwayatScanOnlyFoto].slice(0, 12);
+        setScanOnlyResult(itemScanOnlyBaru);
+        setRiwayatScanOnlyFoto(updatedScanOnlyList);
+
+        try {
+          if (profile?.id) {
+            localStorage.setItem(
+              `trashpay_scan_only_${profile.id}`,
+              JSON.stringify(updatedScanOnlyList)
+            );
+          }
+        } catch {
+          // Abaikan jika penyimpanan lokal penuh
+        }
+
+        setNotif({
+          type: 'ok',
+          title: 'Pemindaian Selesai',
+          text: `${data.jenis_sampah} (${data.kategori_3r}) — Estimasi ${estimasiBerat} gram (tidak ditambahkan ke progress bulking).`,
+        });
+        return;
+      }
+
+      // CABANG 2: MODE WADAH BULKING (Otomatis menghitung & menambah progress bulking)
+      if (!bulking) return;
+
       const itemFotoBaru: ScannedPhotoItem = {
         id: `${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
         fotoUrl: dataUrl,
         jenis_sampah: data.jenis_sampah,
         kategori_3r: data.kategori_3r,
         estimasi_berat_gram: estimasiBerat,
-        waktu: new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' }),
+        waktu: waktuSekarang,
+        catatan_validasi: data.catatan_validasi,
+        mode_komparasi: Boolean(fotoTerakhir),
+        isScanOnly: false,
       };
 
       setScanResult({
@@ -386,6 +508,8 @@ export default function MasyarakatDashboard() {
         jenis_sampah: data.jenis_sampah,
         kategori_3r: data.kategori_3r,
         estimasi_berat_gram: estimasiBerat,
+        catatan_validasi: data.catatan_validasi,
+        mode_komparasi: Boolean(fotoTerakhir),
       });
 
       const updatedRiwayatFoto = [itemFotoBaru, ...riwayatScanFoto];
@@ -411,13 +535,18 @@ export default function MasyarakatDashboard() {
 
       setNotif({
         type: 'ok',
-        title: 'Pemindaian AI Berhasil',
-        text: `${data.jenis_sampah} (${data.kategori_3r}) +${estimasiBerat} gram ditambahkan ke wadah bulking.`,
+        title: fotoTerakhir ? 'Komparasi 2 Foto Valid' : 'Masuk ke Wadah Bulking',
+        text: `${data.jenis_sampah} (+${estimasiBerat}g) otomatis ditambahkan ke progress bulking.`,
       });
       await loadData();
     } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : 'Gagal memindai sampah. Silakan ambil ulang foto.';
-      setNotif({ type: 'err', title: 'Pemindaian Gagal', text: msg });
+      const msg =
+        err instanceof Error ? err.message : 'Gagal memindai sampah. Silakan ambil ulang foto.';
+      setNotif({
+        type: 'err',
+        title: scanMode === 'scan_only' ? 'Pemindaian Gagal' : 'Validasi Bulking Ditolak',
+        text: msg,
+      });
     } finally {
       URL.revokeObjectURL(tempPreview);
       setScanningPreviewUrl(null);
@@ -426,10 +555,113 @@ export default function MasyarakatDashboard() {
     }
   };
 
+  // Hapus Foto pada Mode 1: Pemindaian Saja (Tidak mengubah progress bulking)
+  const handleHapusFotoScanOnly = (item: ScannedPhotoItem) => {
+    const updatedList = riwayatScanOnlyFoto.filter((foto) => foto.id !== item.id);
+    setRiwayatScanOnlyFoto(updatedList);
+    setScanOnlyResult(updatedList[0] || null);
+
+    if (profile?.id) {
+      const key = `trashpay_scan_only_${profile.id}`;
+      if (updatedList.length === 0) {
+        localStorage.removeItem(key);
+      } else {
+        localStorage.setItem(key, JSON.stringify(updatedList));
+      }
+    }
+
+    if (previewFotoModal?.id === item.id) {
+      setPreviewFotoModal(null);
+    }
+
+    setNotif({
+      type: 'ok',
+      title: 'Foto Pemindaian Dihapus',
+      text: `Foto ${item.jenis_sampah} telah dihapus dari hasil pemindaian.`,
+    });
+  };
+
+  // Hapus Foto Sampah dari Mode 2: Wadah Bulking & Kurangi Berat Otomatis
+  const handleHapusFoto = async (item: ScannedPhotoItem) => {
+    if (item.isScanOnly) {
+      handleHapusFotoScanOnly(item);
+      return;
+    }
+
+    if (!bulking || sedangDiproses || deletingFotoId) return;
+
+    setDeletingFotoId(item.id);
+    setNotif(null);
+
+    try {
+      const updatedRiwayatFoto = riwayatScanFoto.filter((foto) => foto.id !== item.id);
+      const beratSetelahKurang = Math.max(
+        0,
+        (bulking.total_estimasi_berat || 0) - (item.estimasi_berat_gram || 0)
+      );
+      const beratBaru = updatedRiwayatFoto.length === 0 ? 0 : beratSetelahKurang;
+      const statusBaru = beratBaru >= bulking.target_berat ? 'siap_diserahkan' : 'mengumpulkan';
+
+      const { error } = await supabase
+        .from('wadah_bulking')
+        .update({ total_estimasi_berat: beratBaru, status: statusBaru })
+        .eq('id', bulking.id);
+
+      if (error) {
+        throw new Error(error.message);
+      }
+
+      if (profile?.id) {
+        const storageKey = `trashpay_scan_photos_${profile.id}_${bulking.id}`;
+        if (updatedRiwayatFoto.length === 0) {
+          localStorage.removeItem(storageKey);
+        } else {
+          localStorage.setItem(storageKey, JSON.stringify(updatedRiwayatFoto));
+        }
+      }
+
+      setRiwayatScanFoto(updatedRiwayatFoto);
+
+      if (updatedRiwayatFoto.length > 0) {
+        setScanResult({
+          fotoUrl: updatedRiwayatFoto[0].fotoUrl,
+          jenis_sampah: updatedRiwayatFoto[0].jenis_sampah,
+          kategori_3r: updatedRiwayatFoto[0].kategori_3r,
+          estimasi_berat_gram: updatedRiwayatFoto[0].estimasi_berat_gram,
+          catatan_validasi: updatedRiwayatFoto[0].catatan_validasi,
+          mode_komparasi: updatedRiwayatFoto[0].mode_komparasi,
+        });
+      } else {
+        setScanResult(null);
+      }
+
+      if (previewFotoModal?.id === item.id) {
+        setPreviewFotoModal(null);
+      }
+
+      setNotif({
+        type: 'ok',
+        title: 'Foto Sampah Dihapus',
+        text: `${item.jenis_sampah} (-${item.estimasi_berat_gram} gram) dihapus dari wadah bulking.`,
+      });
+
+      await loadData();
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Gagal menghapus foto sampah.';
+      setNotif({ type: 'err', title: 'Gagal Menghapus', text: msg });
+    } finally {
+      setDeletingFotoId(null);
+    }
+  };
+
   // Deteksi Titik GPS Otomatis + Isi Alamat
   const handleDeteksiLokasiOtomatis = () => {
     if (!navigator.geolocation) {
-      setNotif({ type: 'err', title: 'GPS Tidak Didukung', text: 'Browser Anda tidak mendukung deteksi lokasi GPS.' });
+      setNotif({
+        type: 'err',
+        title: 'GPS Tidak Didukung',
+        text: 'Browser Anda tidak mendukung deteksi lokasi GPS.',
+      });
       return;
     }
 
@@ -471,14 +703,14 @@ export default function MasyarakatDashboard() {
           setNotif({
             type: 'ok',
             title: 'Titik Lokasi Terkunci',
-            text: `Koordinat GPS (${lat}, ${lng}) dan alamat berhasil disimpan.`,
+            text: `Lokasi GPS (${lat}, ${lng}) dan jarak (km) ke seluruh Bank Sampah telah diperbarui.`,
           });
         } catch {
           const fallbackAlamat = `Koordinat GPS: ${lat}, ${lng}`;
           if (!alamat) setAlamat(fallbackAlamat);
           setNotif({
             type: 'ok',
-            title: 'Koordinat Terkunci',
+            title: 'Titik GPS Terkunci',
             text: `Titik GPS (${lat}, ${lng}) terkunci. Silakan lengkapi detail nama jalan/patokan rumah.`,
           });
         } finally {
@@ -511,7 +743,11 @@ export default function MasyarakatDashboard() {
     if (error) {
       setNotif({ type: 'err', title: 'Gagal Menyimpan', text: error.message });
     } else {
-      setNotif({ type: 'ok', title: 'Alamat Tersimpan', text: 'Alamat dan titik lokasi penjemputan berhasil diperbarui.' });
+      setNotif({
+        type: 'ok',
+        title: 'Alamat Tersimpan',
+        text: 'Alamat dan titik lokasi penjemputan berhasil diperbarui.',
+      });
     }
   };
 
@@ -537,7 +773,7 @@ export default function MasyarakatDashboard() {
       return;
     }
 
-    if (profile) {
+    if (profile && alamat.trim()) {
       await supabase
         .from('profiles')
         .update({
@@ -567,11 +803,36 @@ export default function MasyarakatDashboard() {
 
     setNotif({
       type: 'ok',
-      title: metode === 'antar_sendiri' ? 'Setor Mandiri Terjadwal' : 'Permintaan Jemput Terkirim',
+      title: metode === 'antar_sendiri' ? 'Rute Antar Sendiri Siap' : 'Permintaan Jemput Terkirim',
       text:
         metode === 'antar_sendiri'
-          ? 'Jadwal antar mandiri tercatat! Silakan antarkan ke Bank Sampah tujuan.'
+          ? 'Peta rute menuju Bank Sampah tujuan sudah ditampilkan di bawah.'
           : 'Permintaan penjemputan berhasil dikirim! Menunggu konfirmasi armada Bank Sampah.',
+    });
+    await loadData();
+  };
+
+  // Batalkan / Ubah Tujuan Sebelum Diterima Petugas
+  const handleBatalkanPenyerahan = async () => {
+    if (!bulking) return;
+    const statusKembali =
+      (bulking.total_estimasi_berat || 0) >= (bulking.target_berat || 3000)
+        ? 'siap_diserahkan'
+        : 'mengumpulkan';
+
+    await supabase
+      .from('wadah_bulking')
+      .update({
+        metode_penyerahan: null,
+        bank_sampah_id: null,
+        status: statusKembali,
+      })
+      .eq('id', bulking.id);
+
+    setNotif({
+      type: 'ok',
+      title: 'Tujuan Direset',
+      text: 'Silakan pilih kembali unit Bank Sampah tujuan atau metode penyerahan.',
     });
     await loadData();
   };
@@ -582,11 +843,19 @@ export default function MasyarakatDashboard() {
     if (!profile) return;
 
     if (nominalCair < 10000) {
-      setNotif({ type: 'err', title: 'Nominal Kurang', text: 'Batas minimum pencairan adalah 10.000 Poin.' });
+      setNotif({
+        type: 'err',
+        title: 'Nominal Kurang',
+        text: 'Batas minimum pencairan adalah 10.000 Poin.',
+      });
       return;
     }
     if (profile.saldo_poin < nominalCair) {
-      setNotif({ type: 'err', title: 'Saldo Tidak Cukup', text: 'Saldo poin Anda tidak mencukupi untuk nominal tersebut.' });
+      setNotif({
+        type: 'err',
+        title: 'Saldo Tidak Cukup',
+        text: 'Saldo poin Anda tidak mencukupi untuk nominal tersebut.',
+      });
       return;
     }
 
@@ -623,7 +892,11 @@ export default function MasyarakatDashboard() {
     }
     if (profile.saldo_poin < v.harga_poin) {
       setVoucherKonfirmasi(null);
-      setNotif({ type: 'err', title: 'Saldo Tidak Cukup', text: 'Saldo poin tidak cukup untuk menukar voucher ini.' });
+      setNotif({
+        type: 'err',
+        title: 'Saldo Tidak Cukup',
+        text: 'Saldo poin tidak cukup untuk menukar voucher ini.',
+      });
       return;
     }
 
@@ -703,6 +976,44 @@ export default function MasyarakatDashboard() {
     'terkonfirmasi',
   ].includes(bulking?.status || '');
 
+  // Kalkulasi jarak & urutkan Bank Sampah dari yang terdekat
+  const bankSampahTerurut: BankSampahDenganJarak[] = daftarBankSampah
+    .map((bank) => {
+      if (
+        koordinat &&
+        typeof bank.latitude === 'number' &&
+        typeof bank.longitude === 'number'
+      ) {
+        const jarakKm = hitungJarakRuteKm(
+          koordinat.lat,
+          koordinat.lng,
+          bank.latitude,
+          bank.longitude
+        );
+        const estimasiMenit = Math.max(2, Math.round((jarakKm / 25) * 60));
+        return { ...bank, jarakKm, estimasiMenit };
+      }
+      return { ...bank, jarakKm: null, estimasiMenit: null };
+    })
+    .sort((a, b) => {
+      if (a.jarakKm === null && b.jarakKm === null) return a.nama.localeCompare(b.nama);
+      if (a.jarakKm === null) return 1;
+      if (b.jarakKm === null) return -1;
+      return a.jarakKm - b.jarakKm;
+    });
+
+  const bankRekomendasiTerdekat =
+    bankSampahTerurut.find((b) => b.jarakKm !== null) || null;
+  const detailBankDipilih =
+    bankTerpilih !== 'semua'
+      ? bankSampahTerurut.find((b) => b.id === bankTerpilih) || null
+      : null;
+
+  const uploadDisabled = scanning || (scanMode === 'bulking' && sedangDiproses);
+  const canDeleteInModal =
+    previewFotoModal !== null &&
+    (previewFotoModal.isScanOnly || (!sedangDiproses && previewFotoModal.id !== 'latest'));
+
   return (
     <div className="min-h-screen bg-slate-50 text-slate-800">
       {/* Floating Toast Popup Notifikasi */}
@@ -741,20 +1052,39 @@ export default function MasyarakatDashboard() {
             </div>
 
             <div className="p-4 flex items-center justify-between gap-3 bg-white">
-              <div>
+              <div className="min-w-0">
                 <p className="text-sm font-extrabold text-slate-900">
                   {previewFotoModal.jenis_sampah}
                 </p>
                 <p className="text-xs text-slate-500 mt-0.5">
                   Dipindai pukul {previewFotoModal.waktu} &bull; Estimasi{' '}
                   <strong className="text-slate-700">
-                    +{previewFotoModal.estimasi_berat_gram} gram
+                    {previewFotoModal.isScanOnly
+                      ? `${previewFotoModal.estimasi_berat_gram} gram`
+                      : `+${previewFotoModal.estimasi_berat_gram} gram`}
                   </strong>
                 </p>
+                {previewFotoModal.catatan_validasi && (
+                  <p className="text-[11px] text-slate-500 italic mt-1">
+                    &ldquo;{previewFotoModal.catatan_validasi}&rdquo;
+                  </p>
+                )}
               </div>
-              <span className="px-2.5 py-1 rounded-lg bg-emerald-100 text-emerald-800 text-xs font-extrabold shrink-0">
-                {previewFotoModal.kategori_3r}
-              </span>
+              <div className="flex items-center gap-2 shrink-0">
+                <span className="px-2.5 py-1 rounded-lg bg-emerald-100 text-emerald-800 text-xs font-extrabold">
+                  {previewFotoModal.kategori_3r}
+                </span>
+                {canDeleteInModal && (
+                  <button
+                    type="button"
+                    disabled={deletingFotoId === previewFotoModal.id}
+                    onClick={() => handleHapusFoto(previewFotoModal)}
+                    className="px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 disabled:bg-rose-400 text-white text-xs font-bold transition cursor-pointer"
+                  >
+                    {deletingFotoId === previewFotoModal.id ? 'Menghapus...' : 'Hapus Foto'}
+                  </button>
+                )}
+              </div>
             </div>
           </div>
         </div>
@@ -817,7 +1147,7 @@ export default function MasyarakatDashboard() {
         </div>
       )}
 
-      {/* BAGIAN 3: Header Topbar (Nama & Email User selalu tampil) */}
+      {/* Header Topbar */}
       <header className="bg-white border-b border-slate-200 sticky top-0 z-40">
         <div className="max-w-6xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between">
           <div className="flex items-center gap-3">
@@ -835,7 +1165,7 @@ export default function MasyarakatDashboard() {
 
           <div className="flex items-center gap-3 sm:gap-4">
             <div className="text-right">
-              <p className="text-xs font-bold text-slate-900 max-w-[140px] sm:max-w-none truncate">
+              <p className="text-xs font-bold text-slate-900 max-w-35 sm:max-w-none truncate">
                 {profile?.nama || 'Nasabah'}
               </p>
               <p className="text-[11px] text-emerald-600 font-semibold">
@@ -901,26 +1231,94 @@ export default function MasyarakatDashboard() {
           ))}
         </div>
 
-        {/* TAB 1: PINDAI & BULKING */}
+        {/* TAB 1: PINDAI (2 MODE) & BULKING */}
         {activeTab === 'bulking' && (
           <div className="grid md:grid-cols-12 gap-6">
-            {/* Kartu Pemindaian AI */}
+            {/* Kartu Pemindaian AI dengan 2 Mode */}
             <div className="md:col-span-6 bg-white rounded-2xl border border-slate-200 p-6 space-y-4">
-              <div className="flex items-center justify-between">
+              <div className="flex items-center justify-between gap-2">
                 <h2 className="text-base font-extrabold text-slate-900">
                   Pemindaian Sampah AI (3R)
                 </h2>
+                <span
+                  className={`px-2 py-0.5 text-[11px] font-bold rounded border ${
+                    scanMode === 'scan_only'
+                      ? 'bg-amber-50 text-amber-800 border-amber-200'
+                      : 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                  }`}
+                >
+                  {scanMode === 'scan_only' ? 'Mode Cek Saja' : 'Mode Akumulasi Bulking'}
+                </span>
               </div>
+
+              {/* Pemilih 2 Mode Pemindaian */}
+              <div className="grid grid-cols-2 gap-2 p-1 rounded-xl bg-slate-100 border border-slate-200">
+                <button
+                  type="button"
+                  onClick={() => setScanMode('scan_only')}
+                  className={`p-2.5 rounded-lg text-left transition cursor-pointer ${
+                    scanMode === 'scan_only'
+                      ? 'bg-white text-slate-900 shadow-xs ring-1 ring-slate-200'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  <p className="text-xs font-extrabold">1. Pemindaian Saja</p>
+                  <p className="text-[10px] text-slate-500 mt-0.5">
+                    Cek jenis, 3R &amp; berat (tanpa masuk bulking)
+                  </p>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setScanMode('bulking')}
+                  className={`p-2.5 rounded-lg text-left transition cursor-pointer ${
+                    scanMode === 'bulking'
+                      ? 'bg-emerald-600 text-white shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  <p className="text-xs font-extrabold">2. Mode Bulking</p>
+                  <p
+                    className={`text-[10px] mt-0.5 ${
+                      scanMode === 'bulking' ? 'text-emerald-100' : 'text-slate-500'
+                    }`}
+                  >
+                    Tambah foto &amp; hitung progress otomatis
+                  </p>
+                </button>
+              </div>
+
+              {/* Penjelasan Mode Aktif */}
               <p className="text-xs text-slate-500 leading-relaxed">
-                Ambil atau unggah foto sampah terpilah. Sistem AI akan mengidentifikasi kategori 3R dan menambahkannya ke wadah <em>bulking</em> Anda.
+                {scanMode === 'scan_only' ? (
+                  <>
+                    Unggah foto sampah untuk mengecek <strong>jenis objek</strong>,{' '}
+                    <strong>kategori 3R</strong>, dan <strong>estimasi beratnya</strong>. Hasil pada mode ini{' '}
+                    <strong>tidak ditambahkan</strong> ke progress wadah <em>bulking</em>.
+                  </>
+                ) : (
+                  <>
+                    Unggah foto wadah <em>bulking</em> Anda. Estimasi berat akan{' '}
+                    <strong>otomatis dihitung ke progress wadah bulking</strong> (dengan validasi komparasi 2 foto jika wadah sudah berisi).
+                  </>
+                )}
               </p>
 
-              <label className="block border-2 border-dashed border-emerald-300 hover:border-emerald-500 bg-emerald-50/40 rounded-2xl p-5 text-center cursor-pointer transition">
+              {/* Kotak Upload Foto */}
+              <label
+                className={`block border-2 border-dashed rounded-2xl p-5 text-center transition ${
+                  uploadDisabled
+                    ? 'border-slate-200 bg-slate-50 cursor-not-allowed opacity-70'
+                    : scanMode === 'scan_only'
+                    ? 'border-amber-300 hover:border-amber-500 bg-amber-50/40 cursor-pointer'
+                    : 'border-emerald-300 hover:border-emerald-500 bg-emerald-50/40 cursor-pointer'
+                }`}
+              >
                 <input
                   type="file"
                   accept="image/*"
                   onChange={handleUploadFoto}
-                  disabled={scanning || sedangDiproses}
+                  disabled={uploadDisabled}
                   className="hidden"
                 />
 
@@ -932,111 +1330,315 @@ export default function MasyarakatDashboard() {
                       className="w-28 h-28 object-cover rounded-xl mx-auto border-2 border-emerald-500 shadow-xs animate-pulse"
                     />
                     <p className="text-sm font-bold text-emerald-700">
-                      Menganalisis Citra Sampah dengan AI...
+                      {scanMode === 'scan_only'
+                        ? 'Menganalisis Jenis, Kategori 3R & Berat...'
+                        : riwayatScanFoto.length > 0
+                        ? 'Membandingkan 2 Foto Wadah & Menghitung Progress...'
+                        : 'Menganalisis Wadah Bulking dengan AI...'}
                     </p>
                   </div>
                 ) : (
                   <>
-                    <div className="w-11 h-11 rounded-full bg-emerald-100 text-emerald-700 mx-auto flex items-center justify-center font-bold mb-2">
+                    <div
+                      className={`w-11 h-11 rounded-full mx-auto flex items-center justify-center font-bold mb-2 ${
+                        scanMode === 'scan_only'
+                          ? 'bg-amber-100 text-amber-800'
+                          : 'bg-emerald-100 text-emerald-700'
+                      }`}
+                    >
                       +
                     </div>
                     <p className="text-sm font-bold text-slate-800">
-                      Klik untuk Unggah / Ambil Foto Sampah
+                      {scanMode === 'scan_only'
+                        ? 'Klik untuk Pindai Sampah (Cek Jenis, 3R & Berat)'
+                        : sedangDiproses
+                        ? 'Wadah Bulking Sedang Diproses Penyerahan'
+                        : riwayatScanFoto.length > 0
+                        ? 'Tambah Foto Wadah Terbaru (+Progress Bulking)'
+                        : 'Unggah Foto Wadah Pertama (+Progress Bulking)'}
                     </p>
-                    <p className="text-xs text-slate-500 mt-1">Format JPG, PNG, atau WEBP</p>
+                    <p className="text-xs text-slate-500 mt-1">
+                      {scanMode === 'scan_only'
+                        ? 'Format JPG, PNG, atau WEBP • Tidak menambah berat bulking'
+                        : riwayatScanFoto.length > 0
+                        ? `Akan dibandingkan dengan foto terakhir (${riwayatScanFoto[0].jenis_sampah})`
+                        : 'Format JPG, PNG, atau WEBP • Otomatis menambah progress bulking'}
+                    </p>
                   </>
                 )}
               </label>
 
-              {scanResult && (
-                <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 flex items-center gap-3.5 text-xs">
-                  {scanResult.fotoUrl && (
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setPreviewFotoModal({
-                          id: 'latest',
-                          fotoUrl: scanResult.fotoUrl!,
-                          jenis_sampah: scanResult.jenis_sampah,
-                          kategori_3r: scanResult.kategori_3r,
-                          estimasi_berat_gram: scanResult.estimasi_berat_gram,
-                          waktu: riwayatScanFoto[0]?.waktu || 'Baru saja',
-                        })
-                      }
-                      className="relative group w-20 h-20 rounded-xl overflow-hidden border border-slate-300 shrink-0 cursor-pointer"
-                      title="Klik untuk memperbesar foto"
-                    >
-                      <img
-                        src={scanResult.fotoUrl}
-                        alt={scanResult.jenis_sampah}
-                        className="w-full h-full object-cover group-hover:scale-105 transition"
-                      />
-                      <span className="absolute inset-x-0 bottom-0 bg-slate-900/70 text-white text-[10px] font-bold py-0.5 text-center">
-                        Perbesar
-                      </span>
-                    </button>
+              {/* TAMPILAN HASIL & GALERI MODE 1: PEMINDAIAN SAJA */}
+              {scanMode === 'scan_only' && (
+                <>
+                  {scanOnlyResult && (
+                    <div className="p-3.5 rounded-xl bg-amber-50/60 border border-amber-200 flex items-center gap-3.5 text-xs">
+                      <div
+                        onClick={() => setPreviewFotoModal(scanOnlyResult)}
+                        role="button"
+                        tabIndex={0}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === ' ') setPreviewFotoModal(scanOnlyResult);
+                        }}
+                        className="relative group w-20 h-20 rounded-xl overflow-hidden border border-amber-300 shrink-0 cursor-pointer"
+                        title="Klik untuk memperbesar foto"
+                      >
+                        <img
+                          src={scanOnlyResult.fotoUrl}
+                          alt={scanOnlyResult.jenis_sampah}
+                          className="w-full h-full object-cover group-hover:scale-105 transition"
+                        />
+                        <button
+                          type="button"
+                          title="Hapus foto hasil pemindaian"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleHapusFotoScanOnly(scanOnlyResult);
+                          }}
+                          className="absolute top-1 left-1 w-6 h-6 rounded-md bg-rose-600/90 hover:bg-rose-700 text-white text-xs font-extrabold flex items-center justify-center shadow-xs transition cursor-pointer"
+                        >
+                          &times;
+                        </button>
+                        <span className="absolute inset-x-0 bottom-0 bg-slate-900/70 text-white text-[10px] font-bold py-0.5 text-center">
+                          Perbesar
+                        </span>
+                      </div>
+
+                      <div className="space-y-1 flex-1 min-w-0">
+                        <div className="flex items-center justify-between gap-1.5">
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <p className="font-bold text-amber-900">Hasil Pemindaian Saja:</p>
+                            <span className="px-1.5 py-0.5 rounded bg-amber-200/80 text-amber-900 text-[10px] font-bold">
+                              Tidak Masuk Bulking
+                            </span>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => handleHapusFotoScanOnly(scanOnlyResult)}
+                            className="px-2 py-0.5 rounded bg-rose-50 hover:bg-rose-100 text-rose-600 border border-rose-200 text-[10px] font-bold transition cursor-pointer shrink-0"
+                          >
+                            Hapus Foto
+                          </button>
+                        </div>
+                        <p className="truncate">
+                          <span className="text-slate-500">Jenis Sampah:</span>{' '}
+                          <strong className="text-slate-900">{scanOnlyResult.jenis_sampah}</strong>
+                        </p>
+                        <p>
+                          <span className="text-slate-500">Kategori 3R:</span>{' '}
+                          <span className="px-2 py-0.5 rounded bg-emerald-100 text-emerald-800 font-bold">
+                            {scanOnlyResult.kategori_3r}
+                          </span>
+                        </p>
+                        <p>
+                          <span className="text-slate-500">Estimasi Berat:</span>{' '}
+                          <strong>{scanOnlyResult.estimasi_berat_gram} gram</strong>
+                        </p>
+                        {scanOnlyResult.catatan_validasi && (
+                          <p className="text-[11px] text-slate-600 italic pt-0.5">
+                            &ldquo;{scanOnlyResult.catatan_validasi}&rdquo;
+                          </p>
+                        )}
+                      </div>
+                    </div>
                   )}
 
-                  <div className="space-y-1 flex-1 min-w-0">
-                    <p className="font-bold text-emerald-700">Hasil Klasifikasi Terakhir:</p>
-                    <p className="truncate">
-                      <span className="text-slate-500">Jenis Objek:</span>{' '}
-                      <strong className="text-slate-900">{scanResult.jenis_sampah}</strong>
-                    </p>
-                    <p>
-                      <span className="text-slate-500">Kategori 3R:</span>{' '}
-                      <span className="px-2 py-0.5 rounded bg-emerald-100 text-emerald-800 font-bold">
-                        {scanResult.kategori_3r}
-                      </span>
-                    </p>
-                    <p>
-                      <span className="text-slate-500">Estimasi Berat:</span>{' '}
-                      <strong>+{scanResult.estimasi_berat_gram} gram</strong>
-                    </p>
-                  </div>
-                </div>
+                  {/* Daftar Foto yang Pernah Dicek pada Mode Pemindaian Saja */}
+                  {riwayatScanOnlyFoto.length > 0 && (
+                    <div className="pt-2 space-y-2.5">
+                      <div className="flex items-center justify-between">
+                        <p className="text-xs font-bold text-slate-700">
+                          Foto Hasil Cek Sampah ({riwayatScanOnlyFoto.length})
+                        </p>
+                        <span className="text-[11px] text-slate-400">
+                          Klik foto untuk perbesar &bull; &times; untuk hapus
+                        </span>
+                      </div>
+
+                      <div className="grid grid-cols-3 gap-2.5 max-h-56 overflow-y-auto pr-1">
+                        {riwayatScanOnlyFoto.map((item) => (
+                          <div
+                            key={item.id}
+                            onClick={() => setPreviewFotoModal(item)}
+                            role="button"
+                            tabIndex={0}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter' || e.key === ' ') setPreviewFotoModal(item);
+                            }}
+                            className="group relative text-left rounded-xl border border-amber-200 bg-amber-50/30 hover:border-amber-500 overflow-hidden transition cursor-pointer"
+                          >
+                            <div className="relative h-20 w-full bg-slate-200 overflow-hidden">
+                              <img
+                                src={item.fotoUrl}
+                                alt={item.jenis_sampah}
+                                className="w-full h-full object-cover group-hover:scale-105 transition"
+                              />
+                              <button
+                                type="button"
+                                title="Hapus foto ini"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  handleHapusFotoScanOnly(item);
+                                }}
+                                className="absolute top-1 left-1 w-6 h-6 rounded-md bg-rose-600/90 hover:bg-rose-700 text-white text-xs font-extrabold flex items-center justify-center shadow-xs transition cursor-pointer"
+                              >
+                                &times;
+                              </button>
+                              <span className="absolute top-1 right-1 px-1.5 py-0.5 rounded bg-slate-900/75 text-white text-[10px] font-bold">
+                                {item.estimasi_berat_gram}g
+                              </span>
+                            </div>
+                            <div className="p-2">
+                              <p className="text-[11px] font-bold text-slate-800 truncate">
+                                {item.jenis_sampah}
+                              </p>
+                              <p className="text-[10px] font-semibold text-amber-800 truncate">
+                                {item.kategori_3r}
+                              </p>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </>
               )}
 
-              {/* Daftar Preview Foto Sampah yang Sudah Ditambahkan ke Wadah Bulking */}
-              {riwayatScanFoto.length > 0 && (
-                <div className="pt-2 space-y-2.5">
-                  <div className="flex items-center justify-between">
-                    <p className="text-xs font-bold text-slate-700">
-                      Preview Foto Sampah di Wadah ({riwayatScanFoto.length})
-                    </p>
-                    <span className="text-[11px] text-slate-400">Klik foto untuk perbesar</span>
-                  </div>
-
-                  <div className="grid grid-cols-3 gap-2.5 max-h-56 overflow-y-auto pr-1">
-                    {riwayatScanFoto.map((item) => (
-                      <button
-                        key={item.id}
-                        type="button"
-                        onClick={() => setPreviewFotoModal(item)}
-                        className="group text-left rounded-xl border border-slate-200 bg-slate-50 hover:border-emerald-500 overflow-hidden transition cursor-pointer"
-                      >
-                        <div className="relative h-20 w-full bg-slate-200 overflow-hidden">
+              {/* TAMPILAN HASIL & GALERI MODE 2: MODE BULKING */}
+              {scanMode === 'bulking' && (
+                <>
+                  {scanResult && (
+                    <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 flex items-center gap-3.5 text-xs">
+                      {scanResult.fotoUrl && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setPreviewFotoModal({
+                              id: riwayatScanFoto[0]?.id || 'latest',
+                              fotoUrl: scanResult.fotoUrl!,
+                              jenis_sampah: scanResult.jenis_sampah,
+                              kategori_3r: scanResult.kategori_3r,
+                              estimasi_berat_gram: scanResult.estimasi_berat_gram,
+                              waktu: riwayatScanFoto[0]?.waktu || 'Baru saja',
+                              catatan_validasi: scanResult.catatan_validasi,
+                              mode_komparasi: scanResult.mode_komparasi,
+                              isScanOnly: false,
+                            })
+                          }
+                          className="relative group w-20 h-20 rounded-xl overflow-hidden border border-slate-300 shrink-0 cursor-pointer"
+                          title="Klik untuk memperbesar foto"
+                        >
                           <img
-                            src={item.fotoUrl}
-                            alt={item.jenis_sampah}
+                            src={scanResult.fotoUrl}
+                            alt={scanResult.jenis_sampah}
                             className="w-full h-full object-cover group-hover:scale-105 transition"
                           />
-                          <span className="absolute top-1 right-1 px-1.5 py-0.5 rounded bg-slate-900/75 text-white text-[10px] font-bold">
-                            +{item.estimasi_berat_gram}g
+                          <span className="absolute inset-x-0 bottom-0 bg-slate-900/70 text-white text-[10px] font-bold py-0.5 text-center">
+                            Perbesar
                           </span>
+                        </button>
+                      )}
+
+                      <div className="space-y-1 flex-1 min-w-0">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <p className="font-bold text-emerald-700">Setoran Bulking Terakhir:</p>
+                          {scanResult.mode_komparasi && (
+                            <span className="px-1.5 py-0.5 rounded bg-sky-100 text-sky-800 text-[10px] font-bold">
+                              Komparasi 2 Foto Valid
+                            </span>
+                          )}
                         </div>
-                        <div className="p-2">
-                          <p className="text-[11px] font-bold text-slate-800 truncate">
-                            {item.jenis_sampah}
+                        <p className="truncate">
+                          <span className="text-slate-500">Jenis Objek:</span>{' '}
+                          <strong className="text-slate-900">{scanResult.jenis_sampah}</strong>
+                        </p>
+                        <p>
+                          <span className="text-slate-500">Kategori 3R:</span>{' '}
+                          <span className="px-2 py-0.5 rounded bg-emerald-100 text-emerald-800 font-bold">
+                            {scanResult.kategori_3r}
+                          </span>
+                        </p>
+                        <p>
+                          <span className="text-slate-500">Pertambahan Progress:</span>{' '}
+                          <strong className="text-emerald-700">
+                            +{scanResult.estimasi_berat_gram} gram
+                          </strong>
+                        </p>
+                        {scanResult.catatan_validasi && (
+                          <p className="text-[11px] text-slate-500 italic pt-0.5">
+                            &ldquo;{scanResult.catatan_validasi}&rdquo;
                           </p>
-                          <p className="text-[10px] font-semibold text-emerald-700 truncate">
-                            {item.kategori_3r}
-                          </p>
-                        </div>
-                      </button>
-                    ))}
-                  </div>
-                </div>
+                        )}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Daftar Preview Foto Sampah yang Sudah Masuk Wadah Bulking */}
+                  {riwayatScanFoto.length > 0 && (
+                    <div className="pt-2 space-y-2.5">
+                      <div className="flex items-center justify-between">
+                        <p className="text-xs font-bold text-slate-700">
+                          Foto Sampah di Wadah Bulking ({riwayatScanFoto.length})
+                        </p>
+                        <span className="text-[11px] text-slate-400">
+                          Klik foto untuk perbesar {!sedangDiproses && '• × untuk hapus'}
+                        </span>
+                      </div>
+
+                      <div className="grid grid-cols-3 gap-2.5 max-h-56 overflow-y-auto pr-1">
+                        {riwayatScanFoto.map((item) => (
+                          <div
+                            key={item.id}
+                            onClick={() => setPreviewFotoModal({ ...item, isScanOnly: false })}
+                            role="button"
+                            tabIndex={0}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter' || e.key === ' ') {
+                                setPreviewFotoModal({ ...item, isScanOnly: false });
+                              }
+                            }}
+                            className="group relative text-left rounded-xl border border-slate-200 bg-slate-50 hover:border-emerald-500 overflow-hidden transition cursor-pointer"
+                          >
+                            <div className="relative h-20 w-full bg-slate-200 overflow-hidden">
+                              <img
+                                src={item.fotoUrl}
+                                alt={item.jenis_sampah}
+                                className="w-full h-full object-cover group-hover:scale-105 transition"
+                              />
+
+                              {!sedangDiproses && (
+                                <button
+                                  type="button"
+                                  title="Hapus foto ini"
+                                  disabled={deletingFotoId === item.id}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    handleHapusFoto(item);
+                                  }}
+                                  className="absolute top-1 left-1 w-6 h-6 rounded-md bg-rose-600/90 hover:bg-rose-700 disabled:bg-slate-400 text-white text-xs font-extrabold flex items-center justify-center shadow-xs transition cursor-pointer"
+                                >
+                                  {deletingFotoId === item.id ? '…' : '×'}
+                                </button>
+                              )}
+
+                              <span className="absolute top-1 right-1 px-1.5 py-0.5 rounded bg-slate-900/75 text-white text-[10px] font-bold">
+                                +{item.estimasi_berat_gram}g
+                              </span>
+                            </div>
+                            <div className="p-2">
+                              <p className="text-[11px] font-bold text-slate-800 truncate">
+                                {item.jenis_sampah}
+                              </p>
+                              <p className="text-[10px] font-semibold text-emerald-700 truncate">
+                                {item.kategori_3r}
+                              </p>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </>
               )}
             </div>
 
@@ -1069,15 +1671,15 @@ export default function MasyarakatDashboard() {
 
                 <p className="text-xs text-slate-500 leading-relaxed">
                   {beratSekarang >= targetBerat
-                    ? 'Target minimum bulking telah tercapai! Pastikan titik alamat penjemputan sudah sesuai lalu pilih metode penyerahan.'
-                    : `Kumpulkan ${(targetBerat - beratSekarang).toLocaleString('id-ID')} gram lagi untuk mengaktifkan layanan penjemputan atau setor mandiri.`}
+                    ? 'Target minimum bulking telah tercapai! Pastikan titik alamat sudah sesuai lalu pilih metode penyerahan.'
+                    : `Kumpulkan ${(targetBerat - beratSekarang).toLocaleString('id-ID')} gram lagi lewat "2. Mode Bulking" untuk mengaktifkan layanan penjemputan atau setor mandiri.`}
                 </p>
 
                 {/* Kotak Deteksi Titik Otomatis GPS & Alamat */}
                 <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-2.5">
                   <div className="flex items-center justify-between gap-2">
                     <label className="text-xs font-bold text-slate-700">
-                      Titik &amp; Alamat Penjemputan
+                      Titik &amp; Alamat Anda
                     </label>
                     <button
                       type="button"
@@ -1106,11 +1708,11 @@ export default function MasyarakatDashboard() {
                     </button>
                   </div>
 
-                  {koordinat && (
+                  {koordinat && !sedangDiproses && (
                     <div className="space-y-1.5 pt-1">
                       <div className="flex items-center justify-between text-[11px] text-slate-600">
                         <span>
-                          Titik Terkunci: <strong>{koordinat.lat}, {koordinat.lng}</strong>
+                          Lokasi GPS Anda: <strong>Aktif ({koordinat.lat}, {koordinat.lng})</strong>
                         </span>
                         <a
                           href={`https://www.google.com/maps?q=${koordinat.lat},${koordinat.lng}`}
@@ -1118,12 +1720,12 @@ export default function MasyarakatDashboard() {
                           rel="noreferrer"
                           className="text-emerald-700 font-bold hover:underline"
                         >
-                          Buka Peta Penuh &nearr;
+                          Buka Peta
                         </a>
                       </div>
                       <iframe
                         title="Pratinjau Titik Lokasi"
-                        className="w-full h-36 rounded-xl border border-slate-200"
+                        className="w-full h-32 rounded-xl border border-slate-200"
                         loading="lazy"
                         src={`https://maps.google.com/maps?q=${koordinat.lat},${koordinat.lng}&hl=id&z=16&output=embed`}
                       />
@@ -1133,27 +1735,159 @@ export default function MasyarakatDashboard() {
               </div>
 
               {sedangDiproses ? (
-                <div className="p-4 rounded-xl bg-sky-50 border border-sky-200 text-xs text-sky-900 space-y-1.5">
-                  <p className="font-bold">
-                    Status Penyerahan: {bulking?.status?.replace('_', ' ').toUpperCase()}
-                  </p>
-                  <p>
-                    Metode: <strong className="uppercase">{bulking?.metode_penyerahan?.replace('_', ' ')}</strong>
-                  </p>
-                  <p>
-                    Unit Bank Sampah:{' '}
-                    <strong>
-                      {bulking?.bank_sampah_id
-                        ? daftarBankSampah.find((b) => b.id === bulking.bank_sampah_id)?.nama || 'Mitra Terdaftar'
-                        : 'Mencari armada Bank Sampah terdekat...'}
-                    </strong>
-                  </p>
+                <div className="p-4 rounded-xl bg-sky-50 border border-sky-200 text-xs text-sky-900 space-y-3">
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="space-y-1">
+                      <span className="inline-block px-2 py-0.5 rounded bg-sky-700 text-white text-[10px] font-bold">
+                        {bulking?.status?.replace('_', ' ').toUpperCase()}
+                      </span>
+                      <p className="font-bold text-sm text-slate-900 pt-0.5">
+                        Metode:{' '}
+                        {bulking?.metode_penyerahan === 'antar_sendiri'
+                          ? 'Antar Sendiri ke Unit'
+                          : 'Dijemput Armada'}
+                      </p>
+                    </div>
+                    {bulking?.status !== 'terkonfirmasi' && (
+                      <button
+                        type="button"
+                        onClick={handleBatalkanPenyerahan}
+                        className="px-2.5 py-1 rounded-lg bg-white hover:bg-rose-50 text-rose-600 border border-rose-200 text-[11px] font-bold transition cursor-pointer shrink-0"
+                      >
+                        Ubah Tujuan
+                      </button>
+                    )}
+                  </div>
+
+                  {(() => {
+                    const bankTujuan = bulking?.bank_sampah_id
+                      ? bankSampahTerurut.find((b) => b.id === bulking.bank_sampah_id) || null
+                      : null;
+
+                    if (!bankTujuan) {
+                      return (
+                        <p className="text-slate-600">
+                          Menunggu armada Bank Sampah terdekat mengambil sampah ke lokasi Anda.
+                        </p>
+                      );
+                    }
+
+                    const hasDestCoords =
+                      typeof bankTujuan.latitude === 'number' &&
+                      typeof bankTujuan.longitude === 'number';
+                    const destQuery = hasDestCoords
+                      ? `${bankTujuan.latitude},${bankTujuan.longitude}`
+                      : encodeURIComponent(bankTujuan.alamat || bankTujuan.nama);
+                    const originQuery = koordinat ? `${koordinat.lat},${koordinat.lng}` : '';
+
+                    const gmapsDirectionsUrl = originQuery
+                      ? `https://www.google.com/maps/dir/?api=1&origin=${originQuery}&destination=${destQuery}&travelmode=driving`
+                      : `https://www.google.com/maps/dir/?api=1&destination=${destQuery}&travelmode=driving`;
+
+                    const embedMapUrl =
+                      originQuery && hasDestCoords
+                        ? `https://maps.google.com/maps?saddr=${originQuery}&daddr=${bankTujuan.latitude},${bankTujuan.longitude}&hl=id&output=embed`
+                        : hasDestCoords
+                        ? `https://maps.google.com/maps?q=${bankTujuan.latitude},${bankTujuan.longitude}&hl=id&z=16&output=embed`
+                        : `https://maps.google.com/maps?q=${encodeURIComponent(
+                            bankTujuan.alamat || bankTujuan.nama
+                          )}&hl=id&z=15&output=embed`;
+
+                    return (
+                      <div className="space-y-2.5 pt-2 border-t border-sky-200">
+                        <div>
+                          <p className="text-[11px] text-slate-500">Unit Bank Sampah Tujuan:</p>
+                          <p className="font-extrabold text-sm text-slate-900">{bankTujuan.nama}</p>
+                          {bankTujuan.alamat && (
+                            <p className="text-[11px] text-slate-600 mt-0.5">{bankTujuan.alamat}</p>
+                          )}
+                          {bankTujuan.jarakKm !== null && (
+                            <p className="text-emerald-700 font-bold mt-1">
+                              Jarak Tempuh: &plusmn;{bankTujuan.jarakKm} km (&sim;
+                              {bankTujuan.estimasiMenit} menit perjalanan)
+                            </p>
+                          )}
+                        </div>
+
+                        <iframe
+                          title="Peta Rute Menuju Bank Sampah"
+                          className="w-full h-44 rounded-xl border border-sky-200 bg-white"
+                          loading="lazy"
+                          src={embedMapUrl}
+                        />
+
+                        <a
+                          href={gmapsDirectionsUrl}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="block w-full py-2.5 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold text-center shadow-xs transition"
+                        >
+                          Mulai Navigasi Rute di Google Maps
+                        </a>
+                      </div>
+                    );
+                  })()}
                 </div>
               ) : (
                 <div className="space-y-3 pt-2">
+                  {/* Kartu Rekomendasi Bank Sampah Terdekat */}
+                  {bankRekomendasiTerdekat ? (
+                    <div className="p-3 rounded-xl bg-emerald-50/80 border border-emerald-200 text-xs space-y-2">
+                      <div className="flex items-start justify-between gap-2">
+                        <div>
+                          <span className="inline-block px-2 py-0.5 rounded bg-emerald-600 text-white text-[10px] font-bold">
+                            REKOMENDASI TERDEKAT DARI LOKASI ANDA
+                          </span>
+                          <p className="font-extrabold text-slate-900 mt-1">
+                            {bankRekomendasiTerdekat.nama}
+                          </p>
+                          <p className="text-emerald-800 font-semibold">
+                            Jarak &plusmn;{bankRekomendasiTerdekat.jarakKm} km (&sim;
+                            {bankRekomendasiTerdekat.estimasiMenit} menit perjalanan)
+                          </p>
+                          {bankRekomendasiTerdekat.alamat && (
+                            <p className="text-[11px] text-slate-500 mt-0.5 line-clamp-1">
+                              {bankRekomendasiTerdekat.alamat}
+                            </p>
+                          )}
+                        </div>
+
+                        <div className="flex flex-col gap-1.5 shrink-0">
+                          {bankTerpilih !== bankRekomendasiTerdekat.id && (
+                            <button
+                              type="button"
+                              onClick={() => setBankTerpilih(bankRekomendasiTerdekat.id)}
+                              className="px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold transition cursor-pointer"
+                            >
+                              Pilih Unit Ini
+                            </button>
+                          )}
+                          {koordinat &&
+                            bankRekomendasiTerdekat.latitude &&
+                            bankRekomendasiTerdekat.longitude && (
+                              <a
+                                href={`https://www.google.com/maps/dir/?api=1&origin=${koordinat.lat},${koordinat.lng}&destination=${bankRekomendasiTerdekat.latitude},${bankRekomendasiTerdekat.longitude}&travelmode=driving`}
+                                target="_blank"
+                                rel="noreferrer"
+                                className="px-2.5 py-1 rounded-lg bg-white border border-emerald-300 hover:bg-emerald-100 text-emerald-800 text-[11px] font-bold text-center transition"
+                              >
+                                Cek Rute
+                              </a>
+                            )}
+                        </div>
+                      </div>
+                    </div>
+                  ) : (
+                    !koordinat && (
+                      <p className="text-[11px] text-amber-700 bg-amber-50 border border-amber-200 rounded-xl px-3 py-2">
+                        Klik <strong>Deteksi Titik Otomatis (GPS)</strong> di atas untuk melihat kalkulasi jarak (km) &amp; rekomendasi Bank Sampah terdekat.
+                      </p>
+                    )
+                  )}
+
                   <div>
                     <label className="block text-xs font-bold text-slate-700 mb-1">
-                      Pilih Unit Bank Sampah Tujuan
+                      Pilih Unit Bank Sampah Tujuan (Diurutkan dari Terdekat)
                     </label>
                     <select
                       value={bankTerpilih}
@@ -1162,12 +1896,47 @@ export default function MasyarakatDashboard() {
                       className="w-full px-3 py-2 text-xs rounded-xl border border-slate-300 bg-white disabled:bg-slate-100"
                     >
                       <option value="semua">Semua Bank Sampah Terdekat (Khusus Jemput)</option>
-                      {daftarBankSampah.map((bank) => (
+                      {bankSampahTerurut.map((bank, idx) => (
                         <option key={bank.id} value={bank.id}>
                           {bank.nama}
+                          {bank.jarakKm !== null
+                            ? ` — ${bank.jarakKm} km (~${bank.estimasiMenit} mnt)${
+                                idx === 0 ? ' ★ Terdekat' : ''
+                              }`
+                            : !koordinat
+                            ? ' — Aktifkan GPS untuk lihat jarak (km)'
+                            : ' — Lokasi unit belum disetel'}
                         </option>
                       ))}
                     </select>
+
+                    {/* Info Jarak & Rute Unit yang Sedang Dipilih */}
+                    {detailBankDipilih && (
+                      <div className="mt-2 flex items-center justify-between text-[11px] text-slate-600 bg-slate-50 px-3 py-2 rounded-lg border border-slate-200">
+                        <span>
+                          Tujuan: <strong>{detailBankDipilih.nama}</strong>
+                          {detailBankDipilih.jarakKm !== null
+                            ? ` — ${detailBankDipilih.jarakKm} km (~${detailBankDipilih.estimasiMenit} mnt)`
+                            : detailBankDipilih.alamat
+                            ? ` (${detailBankDipilih.alamat})`
+                            : ''}
+                        </span>
+                        <a
+                          href={`https://www.google.com/maps/dir/?api=1${
+                            koordinat ? `&origin=${koordinat.lat},${koordinat.lng}` : ''
+                          }&destination=${
+                            detailBankDipilih.latitude && detailBankDipilih.longitude
+                              ? `${detailBankDipilih.latitude},${detailBankDipilih.longitude}`
+                              : encodeURIComponent(detailBankDipilih.alamat || detailBankDipilih.nama)
+                          }&travelmode=driving`}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="text-emerald-700 font-bold hover:underline shrink-0 ml-2"
+                        >
+                          Lihat Rute
+                        </a>
+                      </div>
+                    )}
                   </div>
 
                   <div className="grid grid-cols-2 gap-3">
@@ -1220,7 +1989,9 @@ export default function MasyarakatDashboard() {
 
               <form onSubmit={handleAjukanCair} className="space-y-3.5">
                 <div>
-                  <label className="block text-xs font-bold text-slate-700 mb-1">Provider E-Wallet</label>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">
+                    Provider E-Wallet
+                  </label>
                   <select
                     value={providerEwallet}
                     onChange={(e) => setProviderEwallet(e.target.value)}
@@ -1233,7 +2004,9 @@ export default function MasyarakatDashboard() {
                   </select>
                 </div>
                 <div>
-                  <label className="block text-xs font-bold text-slate-700 mb-1">Nomor HP E-Wallet</label>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">
+                    Nomor HP E-Wallet
+                  </label>
                   <input
                     type="tel"
                     required
@@ -1276,9 +2049,13 @@ export default function MasyarakatDashboard() {
                     >
                       <div>
                         <p className="font-bold text-slate-800">
-                          {c.provider_ewallet ? `${c.provider_ewallet} - ${c.nomor_ewallet}` : c.nomor_ewallet}
+                          {c.provider_ewallet
+                            ? `${c.provider_ewallet} - ${c.nomor_ewallet}`
+                            : c.nomor_ewallet}
                         </p>
-                        <p className="text-slate-500">{c.nominal_poin.toLocaleString('id-ID')} Poin</p>
+                        <p className="text-slate-500">
+                          {c.nominal_poin.toLocaleString('id-ID')} Poin
+                        </p>
                         {c.alasan_penolakan && (
                           <p className="text-rose-600 mt-0.5">Alasan: {c.alasan_penolakan}</p>
                         )}
@@ -1319,12 +2096,17 @@ export default function MasyarakatDashboard() {
                 ) : (
                   <div className="grid sm:grid-cols-2 gap-4">
                     {vouchers.map((v) => (
-                      <div key={v.id} className="p-4 rounded-xl border border-slate-200 flex flex-col justify-between gap-3">
+                      <div
+                        key={v.id}
+                        className="p-4 rounded-xl border border-slate-200 flex flex-col justify-between gap-3"
+                      >
                         <div>
                           <span className="text-[11px] font-bold px-2 py-0.5 rounded bg-emerald-50 text-emerald-700">
                             Sisa Stok: {v.stok}
                           </span>
-                          <h3 className="font-bold text-slate-900 text-sm mt-2">{v.nama_voucher}</h3>
+                          <h3 className="font-bold text-slate-900 text-sm mt-2">
+                            {v.nama_voucher}
+                          </h3>
                           <p className="text-emerald-700 font-extrabold text-base mt-1">
                             {v.harga_poin.toLocaleString('id-ID')} Poin
                           </p>

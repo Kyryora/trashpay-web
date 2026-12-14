@@ -1,110 +1,166 @@
-import { NextResponse } from 'next/server';
+import { NextRequest, NextResponse } from 'next/server';
 
-export async function POST(req: Request) {
+export async function POST(req: NextRequest) {
   try {
-    const rawKey = process.env.GEMINI_API_KEY || '';
-    const apiKey = rawKey.trim().replace(/^["']|["']$/g, '');
-
+    const apiKey = process.env.GEMINI_API_KEY;
     if (!apiKey) {
       return NextResponse.json(
-        { error: 'GEMINI_API_KEY masih kosong di .env.local. Isi kunci lalu restart npm run dev.' },
+        { error: 'GEMINI_API_KEY belum dikonfigurasi di .env.local' },
         { status: 500 }
       );
     }
 
     const formData = await req.formData();
     const file = formData.get('file') as File | null;
+    const mode = (formData.get('mode') as string) || 'bulking';
+    const prevFile = formData.get('foto_sebelumnya') as File | null;
+    const jenisSebelumnya = (formData.get('jenis_sebelumnya') as string) || '';
+    const beratSebelumnya = Number(formData.get('berat_sebelumnya') || 0);
 
     if (!file) {
-      return NextResponse.json({ error: 'File gambar tidak ditemukan.' }, { status: 400 });
+      return NextResponse.json({ error: 'File foto sampah tidak ditemukan.' }, { status: 400 });
     }
 
-    const allowedTypes = ['image/jpeg', 'image/jpg', 'image/png', 'image/webp'];
-    if (!allowedTypes.includes(file.type)) {
-      return NextResponse.json(
-        { error: `Format file (${file.type}) tidak didukung. Gunakan JPG, PNG, atau WEBP.` },
-        { status: 400 }
-      );
-    }
+    const newBuffer = Buffer.from(await file.arrayBuffer());
+    const newBase64 = newBuffer.toString('base64');
+    const newMimeType = file.type || 'image/jpeg';
 
-    const arrayBuffer = await file.arrayBuffer();
-    const base64Data = Buffer.from(arrayBuffer).toString('base64');
+    const parts: Array<Record<string, unknown>> = [];
+    let promptText = '';
 
-    const prompt = `Kamu adalah sistem AI klasifikasi sampah 3R untuk aplikasi Bank Sampah TrashPay.
-Analisis gambar ini dan balas HANYA dengan JSON valid sesuai struktur berikut:
+    if (mode === 'scan_only') {
+      promptText = `Anda adalah sistem AI identifikasi sampah 3R e-Bank Sampah TrashPay (Mode Pemindaian Saja).
+Tugas Anda menganalisis satu foto objek sampah yang diunggah pengguna (tidak harus berada di dalam wadah bulking):
+1. Pastikan foto memperlihatkan objek sampah yang jelas (Organik, Anorganik, atau B3).
+2. TOLAK (set "valid": false) jika foto buram parah, gelap total, atau objek bukan sampah (misal selfie, layar monitor, pemandangan kosong, hewan).
+3. Identifikasi nama jenis sampah secara spesifik, tentukan kategori 3R ("Organik", "Anorganik", atau "B3"), dan perkirakan berat wajar objek dalam satuan gram.
+
+Balas HANYA dengan JSON valid tanpa markdown:
 {
-  "jenis_sampah": "nama spesifik benda sampah dalam bahasa Indonesia (contoh: Botol Plastik PET)",
-  "kategori_3r": "pilih salah satu: Organik, Anorganik, atau B3",
-  "estimasi_berat_gram": angka estimasi berat wajar dalam satuan gram (contoh: 150)
-}
-Jika gambar terlalu buram atau sama sekali bukan objek sampah/barang bekas, isi "jenis_sampah": "Tidak dikenali" dan "estimasi_berat_gram": 0.`;
+  "valid": boolean,
+  "alasan_penolakan": "string kosong jika valid, atau alasan penolakan dalam Bahasa Indonesia",
+  "jenis_sampah": "nama spesifik jenis sampah (contoh: Botol Plastik PET 600ml, Kardus Lipat, Kulit Pisang, Baterai Bekas)",
+  "kategori_3r": "Organik | Anorganik | B3",
+  "estimasi_berat_gram": number (estimasi berat objek dalam gram antara 10 sampai 10000; isi 0 jika valid=false),
+  "catatan_validasi": "tips singkat pemilahan atau nilai daur ulang sampah tersebut dalam Bahasa Indonesia"
+}`;
 
-    const endpoint =
-      'https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent?key=' +
-      encodeURIComponent(apiKey);
+      parts.push(
+        { text: promptText },
+        { inline_data: { mime_type: newMimeType, data: newBase64 } }
+      );
+    } else if (prevFile) {
+      const prevBuffer = Buffer.from(await prevFile.arrayBuffer());
+      const prevBase64 = prevBuffer.toString('base64');
+      const prevMimeType = prevFile.type || 'image/jpeg';
 
-    const response = await fetch(endpoint, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      signal: AbortSignal.timeout(15000),
-      body: JSON.stringify({
-        contents: [
-          {
-            role: 'user',
-            parts: [
-              { text: prompt },
-              {
-                inlineData: {
-                  mimeType: file.type,
-                  data: base64Data,
-                },
-              },
-            ],
-          },
-        ],
-        generationConfig: {
-          responseMimeType: 'application/json',
-        },
-      }),
-    });
+      promptText = `Anda adalah sistem AI validasi e-Bank Sampah TrashPay (Mode Wadah Bulking - Komparasi 2 Foto).
+Tugas Anda membandingkan DUA FOTO wadah bulking sampah:
+- GAMBAR 1 adalah kondisi wadah bulking SEBELUMNYA (catatan terakhir: "${jenisSebelumnya}", akumulasi ${beratSebelumnya} gram).
+- GAMBAR 2 adalah kondisi wadah bulking TERBARU yang baru diunggah pengguna.
 
-    const result = await response.json();
+Lakukan evaluasi ketat:
+1. Pastikan GAMBAR 2 memperlihatkan objek sampah terpilah (Organik, Anorganik, atau B3) yang ditempatkan di dalam wadah/kantong/kardus penampungan.
+2. Bandingkan GAMBAR 2 dengan GAMBAR 1: apakah terdapat PENAMBAHAN tumpukan/volume sampah baru yang nyata?
+3. TOLAK (set "valid": false) jika:
+   - GAMBAR 2 adalah foto yang sama/duplikat dengan GAMBAR 1 (hanya beda sudut/pencahayaan tanpa tambahan sampah baru).
+   - Volume tumpukan sampah tidak bertambah atau justru berkurang/kosong.
+   - GAMBAR 2 bukan sampah (misal selfie, lantai kosong, layar monitor, hewan, dll).
 
-    if (!response.ok) {
-      const apiMsg = result?.error?.message || 'Gagal menghubungi server Gemini AI.';
-      if (response.status === 429) {
-        return NextResponse.json(
-          { error: 'Terlalu banyak pemindaian dalam 1 menit (batas akun gratis). Tunggu 30 detik lalu coba lagi.' },
-          { status: 429 }
-        );
-      }
-      return NextResponse.json({ error: `Gemini API Error: ${apiMsg}` }, { status: 500 });
-    }
+Balas HANYA dengan JSON valid tanpa markdown:
+{
+  "valid": boolean,
+  "alasan_penolakan": "string kosong jika valid, atau jelaskan secara spesifik mengapa foto ditolak dalam Bahasa Indonesia",
+  "jenis_sampah": "nama jenis sampah baru yang ditambahkan (contoh: Botol Plastik PET & Kaleng)",
+  "kategori_3r": "Organik | Anorganik | B3",
+  "estimasi_berat_gram": number (estimasi HANYA berat sampah BARU yang ditambahkan dalam gram, antara 50 sampai 5000; isi 0 jika valid=false),
+  "persentase_kepenuhan": number (estimasi tingkat kepenuhan wadah saat ini 1-100),
+  "catatan_validasi": "ringkasan singkat hasil perbandingan 2 foto dalam Bahasa Indonesia"
+}`;
 
-    const rawText = result?.candidates?.[0]?.content?.parts?.[0]?.text || '';
-    const cleanJson = rawText.replace(/```json|```/g, '').trim();
-    const parsed = JSON.parse(cleanJson);
+      parts.push(
+        { text: promptText },
+        { inline_data: { mime_type: prevMimeType, data: prevBase64 } },
+        { inline_data: { mime_type: newMimeType, data: newBase64 } }
+      );
+    } else {
+      promptText = `Anda adalah sistem AI klasifikasi dan validasi awal e-Bank Sampah TrashPay (Mode Wadah Bulking).
+Evaluasi foto wadah bulking pertama yang diunggah pengguna:
+1. Pastikan foto memperlihatkan sampah terpilah yang layak didaur ulang/diolah di dalam wadah/kantong/kardus penampungan.
+2. TOLAK (set "valid": false) jika foto buram parah, wadah kosong melompong, atau objek bukan sampah.
 
-    if (!parsed.estimasi_berat_gram || parsed.estimasi_berat_gram <= 0) {
-      return NextResponse.json(
-        { error: 'Objek sampah tidak dikenali. Silakan unggah foto sampah yang lebih jelas.' },
-        { status: 400 }
+Balas HANYA dengan JSON valid tanpa markdown:
+{
+  "valid": boolean,
+  "alasan_penolakan": "string kosong jika valid, atau alasan penolakan dalam Bahasa Indonesia",
+  "jenis_sampah": "nama spesifik jenis sampah (contoh: Kardus Bekas, Botol Plastik PET)",
+  "kategori_3r": "Organik | Anorganik | B3",
+  "estimasi_berat_gram": number (estimasi berat sampah dalam gram, antara 50 sampai 5000; isi 0 jika valid=false),
+  "persentase_kepenuhan": number (estimasi tingkat kepenuhan wadah 1-100),
+  "catatan_validasi": "keterangan singkat kondisi awal wadah dalam Bahasa Indonesia"
+}`;
+
+      parts.push(
+        { text: promptText },
+        { inline_data: { mime_type: newMimeType, data: newBase64 } }
       );
     }
 
+    const model = process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite';
+    const geminiRes = await fetch(
+      `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          contents: [{ parts }],
+          generationConfig: {
+            temperature: 0.2,
+            responseMimeType: 'application/json',
+          },
+        }),
+        signal: AbortSignal.timeout(18000),
+      }
+    );
+
+    const geminiData = await geminiRes.json();
+    if (!geminiRes.ok) {
+      const errDetail = geminiData?.error?.message || 'Gagal menghubungi layanan Gemini AI.';
+      return NextResponse.json({ error: errDetail }, { status: 502 });
+    }
+
+    const rawText = geminiData?.candidates?.[0]?.content?.parts?.[0]?.text || '{}';
+    const cleanedJson = rawText.replace(/```json|```/g, '').trim();
+    const parsed = JSON.parse(cleanedJson);
+
+    if (parsed.valid === false) {
+      return NextResponse.json(
+        {
+          valid: false,
+          error:
+            parsed.alasan_penolakan ||
+            (mode === 'scan_only'
+              ? 'Objek pada foto tidak dikenali sebagai sampah yang jelas.'
+              : 'Validasi komparasi gagal: tidak terdeteksi penambahan sampah baru di dalam wadah.'),
+        },
+        { status: 422 }
+      );
+    }
+
+    const minBerat = mode === 'scan_only' ? 10 : 50;
     return NextResponse.json({
-      jenis_sampah: parsed.jenis_sampah,
-      kategori_3r: parsed.kategori_3r,
-      estimasi_berat_gram: Number(parsed.estimasi_berat_gram),
+      valid: true,
+      mode,
+      mode_komparasi: mode === 'bulking' && Boolean(prevFile),
+      jenis_sampah: parsed.jenis_sampah || 'Sampah Terpilah',
+      kategori_3r: parsed.kategori_3r || 'Anorganik',
+      estimasi_berat_gram: Math.max(minBerat, Number(parsed.estimasi_berat_gram || 150)),
+      persentase_kepenuhan: Math.min(100, Math.max(1, Number(parsed.persentase_kepenuhan || 20))),
+      catatan_validasi: parsed.catatan_validasi || 'Pemindaian sampah berhasil.',
     });
   } catch (err: unknown) {
-    if (err instanceof Error && (err.name === 'TimeoutError' || err.name === 'AbortError')) {
-      return NextResponse.json(
-        { error: 'Koneksi ke server AI melebihi 15 detik (timeout). Periksa jaringan internet lalu coba lagi.' },
-        { status: 504 }
-      );
-    }
-    const message = err instanceof Error ? err.message : 'Terjadi kesalahan pada server pemindaian.';
+    const message =
+      err instanceof Error ? err.message : 'Terjadi kesalahan saat memindai foto sampah.';
     return NextResponse.json({ error: message }, { status: 500 });
   }
 }
