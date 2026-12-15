@@ -5,9 +5,15 @@ import { useRouter } from 'next/navigation';
 import { useState } from 'react';
 import { supabase } from '../../lib/supabase';
 
+const USERNAME_REGEX = /^[a-zA-Z0-9_ ]+$/;
+const GMAIL_REGEX = /^[a-zA-Z0-9._%+-]+@gmail\.com$/i;
+
 export default function RegisterPage() {
   const router = useRouter();
-  const [nama, setNama] = useState('');
+  const [username, setUsername] = useState('');
+  const [usernameStatus, setUsernameStatus] = useState<'idle' | 'checking' | 'ok' | 'taken' | 'invalid'>('idle');
+  const [usernameHint, setUsernameHint] = useState('');
+
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [role, setRole] = useState<'masyarakat' | 'bank_sampah'>('masyarakat');
@@ -20,6 +26,90 @@ export default function RegisterPage() {
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
   const [successMsg, setSuccessMsg] = useState('');
+
+  // Reset seluruh isian formulir saat berpindah peran (Masyarakat <-> Bank Sampah)
+  const handleSwitchRole = (newRole: 'masyarakat' | 'bank_sampah') => {
+    if (newRole === role) return;
+    setRole(newRole);
+    setUsername('');
+    setUsernameStatus('idle');
+    setUsernameHint('');
+    setEmail('');
+    setPassword('');
+    setAlamatUnit('');
+    setKoordinatUnit(null);
+    setErrorMsg('');
+    setSuccessMsg('');
+  };
+
+  const handleUsernameChange = (val: string) => {
+    setUsername(val);
+    const trimmed = val.trim();
+
+    if (!val) {
+      setUsernameStatus('idle');
+      setUsernameHint('');
+      return;
+    }
+
+    if (!trimmed) {
+      setUsernameStatus('invalid');
+      setUsernameHint('Username tidak boleh hanya berisi spasi.');
+      return;
+    }
+
+    if (!USERNAME_REGEX.test(trimmed)) {
+      setUsernameStatus('invalid');
+      setUsernameHint('Username hanya boleh berisi huruf, angka, spasi, dan underscore (_).');
+      return;
+    }
+
+    if (trimmed.length < 3) {
+      setUsernameStatus('invalid');
+      setUsernameHint('Username minimal terdiri dari 3 karakter.');
+      return;
+    }
+
+    setUsernameStatus('idle');
+    setUsernameHint('');
+  };
+
+  const cekKetersediaanUsername = async (rawUsername: string): Promise<boolean> => {
+    const clean = rawUsername.trim().replace(/\s+/g, ' ');
+    if (!clean || !USERNAME_REGEX.test(clean) || clean.length < 3) {
+      return false;
+    }
+
+    setUsernameStatus('checking');
+    const { data, error } = await supabase.rpc('cek_username_tersedia', {
+      p_username: clean,
+    });
+
+    if (error) {
+      const { data: existing } = await supabase
+        .from('profiles')
+        .select('id')
+        .ilike('nama', clean)
+        .limit(1);
+      const tersedia = !existing || existing.length === 0;
+      setUsernameStatus(tersedia ? 'ok' : 'taken');
+      setUsernameHint(
+        tersedia
+          ? 'Username tersedia!'
+          : 'Username sudah dipakai pengguna lain. Silakan cari username lain.'
+      );
+      return tersedia;
+    }
+
+    const tersedia = Boolean(data);
+    setUsernameStatus(tersedia ? 'ok' : 'taken');
+    setUsernameHint(
+      tersedia
+        ? 'Username tersedia!'
+        : 'Username sudah dipakai pengguna lain. Silakan cari username lain.'
+    );
+    return tersedia;
+  };
 
   const handleDeteksiLokasiDaftar = () => {
     if (!navigator.geolocation) {
@@ -68,13 +158,36 @@ export default function RegisterPage() {
     setSuccessMsg('');
 
     try {
-      const cleanNama = nama.trim();
-      const cleanEmail = email.trim();
+      const cleanUsername = username.trim().replace(/\s+/g, ' ');
+      const cleanEmail = email.trim().toLowerCase();
+
+      // 1. Validasi format username (huruf, angka, spasi, underscore)
+      if (!cleanUsername || !USERNAME_REGEX.test(cleanUsername)) {
+        setUsernameStatus('invalid');
+        setUsernameHint('Username hanya boleh berisi huruf, angka, spasi, dan underscore (_).');
+        throw new Error('Username tidak valid. Gunakan hanya huruf, angka, spasi, dan underscore (_).');
+      }
+
+      if (cleanUsername.length < 3 || cleanUsername.length > 30) {
+        setUsernameStatus('invalid');
+        throw new Error('Username harus terdiri dari 3 hingga 30 karakter.');
+      }
+
+      // 2. Validasi email @gmail.com khusus Masyarakat
+      if (role === 'masyarakat' && !GMAIL_REGEX.test(cleanEmail)) {
+        throw new Error('Email masyarakat harus menggunakan @gmail.com.');
+      }
+
+      // 3. Cek ketersediaan username di database
+      const tersedia = await cekKetersediaanUsername(cleanUsername);
+      if (!tersedia) {
+        throw new Error('Username sudah digunakan oleh akun lain. Silakan cari username lain.');
+      }
+
       let finalAlamat = alamatUnit.trim();
       let finalLat = koordinatUnit?.lat ?? null;
       let finalLng = koordinatUnit?.lng ?? null;
 
-      // Jika peran Bank Sampah mengisi alamat teks tanpa klik GPS, cari koordinatnya otomatis
       if (role === 'bank_sampah' && finalAlamat && (finalLat === null || finalLng === null)) {
         try {
           const geoRes = await fetch(
@@ -89,7 +202,7 @@ export default function RegisterPage() {
             finalAlamat = geoData[0].display_name || finalAlamat;
           }
         } catch {
-          // Lanjutkan pendaftaran meski geocoding gagal
+          // Abaikan jika geocoding gagal
         }
       }
 
@@ -98,7 +211,8 @@ export default function RegisterPage() {
         password,
         options: {
           data: {
-            nama: cleanNama,
+            username: cleanUsername,
+            nama: cleanUsername,
             role,
             alamat: role === 'bank_sampah' ? finalAlamat : '',
             latitude: role === 'bank_sampah' && finalLat !== null ? String(finalLat) : '',
@@ -110,14 +224,15 @@ export default function RegisterPage() {
       if (error) throw error;
 
       if (data.user && Array.isArray(data.user.identities) && data.user.identities.length === 0) {
-        throw new Error('Email ini sudah terdaftar. Silakan langsung masuk di halaman Login.');
+        throw new Error('Alamat email ini sudah terdaftar. Silakan langsung masuk di halaman Login.');
       }
 
       if (data.user) {
         if (data.session) {
           const { error: profileError } = await supabase.from('profiles').upsert({
             id: data.user.id,
-            nama: cleanNama,
+            username: cleanUsername,
+            nama: cleanUsername,
             email: cleanEmail,
             role,
             alamat: role === 'bank_sampah' ? finalAlamat || null : null,
@@ -127,10 +242,15 @@ export default function RegisterPage() {
             status_verifikasi: true,
           });
 
-          if (profileError) throw new Error(profileError.message);
+          if (profileError) {
+            if (profileError.message.toLowerCase().includes('unique')) {
+              throw new Error('Username sudah digunakan oleh akun lain. Silakan cari username lain.');
+            }
+            throw new Error(profileError.message);
+          }
 
           setSuccessMsg(
-            `Akun atas nama "${cleanNama}" berhasil didaftarkan! Mengalihkan ke dashboard...`
+            `Akun dengan username "${cleanUsername}" berhasil didaftarkan! Mengalihkan ke dashboard...`
           );
 
           setTimeout(() => {
@@ -138,9 +258,11 @@ export default function RegisterPage() {
           }, 1200);
         } else {
           setSuccessMsg(
-            `Pendaftaran "${cleanNama}" berhasil! Silakan cek email untuk verifikasi (jika diperlukan), lalu masuk melalui halaman Login.`
+            `Pendaftaran username "${cleanUsername}" berhasil! Silakan cek email untuk verifikasi (jika diperlukan), lalu masuk melalui halaman Login.`
           );
-          setNama('');
+          setUsername('');
+          setUsernameStatus('idle');
+          setUsernameHint('');
           setEmail('');
           setPassword('');
           setAlamatUnit('');
@@ -156,7 +278,7 @@ export default function RegisterPage() {
           : 'Gagal mendaftarkan akun.';
 
       if (rawMessage.toLowerCase().includes('user already registered')) {
-        setErrorMsg('Email ini sudah terdaftar. Silakan langsung masuk melalui halaman Login.');
+        setErrorMsg('Alamat email ini sudah terdaftar. Silakan langsung masuk melalui halaman Login.');
       } else {
         setErrorMsg(rawMessage);
       }
@@ -224,7 +346,7 @@ export default function RegisterPage() {
           </div>
 
           {errorMsg && (
-            <div className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-medium">
+            <div className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-semibold">
               {errorMsg}
             </div>
           )}
@@ -250,7 +372,7 @@ export default function RegisterPage() {
               <div className="grid grid-cols-2 gap-3">
                 <button
                   type="button"
-                  onClick={() => setRole('masyarakat')}
+                  onClick={() => handleSwitchRole('masyarakat')}
                   className={`p-3 rounded-xl border text-left transition cursor-pointer ${
                     role === 'masyarakat'
                       ? 'border-emerald-600 bg-emerald-50/70 ring-2 ring-emerald-600/15'
@@ -262,7 +384,7 @@ export default function RegisterPage() {
                 </button>
                 <button
                   type="button"
-                  onClick={() => setRole('bank_sampah')}
+                  onClick={() => handleSwitchRole('bank_sampah')}
                   className={`p-3 rounded-xl border text-left transition cursor-pointer ${
                     role === 'bank_sampah'
                       ? 'border-emerald-600 bg-emerald-50/70 ring-2 ring-emerald-600/15'
@@ -275,18 +397,52 @@ export default function RegisterPage() {
               </div>
             </div>
 
+            {/* Input Username */}
             <div>
-              <label className="block text-xs font-bold text-slate-700 mb-1.5">
-                {role === 'bank_sampah' ? 'Nama Unit Bank Sampah' : 'Nama Lengkap'}
-              </label>
+              <div className="flex items-center justify-between mb-1.5">
+                <label className="block text-xs font-bold text-slate-700">
+                  {role === 'bank_sampah' ? 'Username Unit Bank Sampah' : 'Username'}
+                </label>
+                <span className="text-[10px] text-slate-400 font-medium">
+                  Huruf, angka, spasi, underscore (_)
+                </span>
+              </div>
               <input
                 type="text"
                 required
-                value={nama}
-                onChange={(e) => setNama(e.target.value)}
-                placeholder={role === 'bank_sampah' ? 'Contoh: Bank Sampah Melati Bersih' : 'Contoh: Rizky Wicaksono'}
-                className="w-full px-3.5 py-2.5 text-sm rounded-xl border border-slate-300 focus:outline-none focus:border-emerald-600"
+                minLength={3}
+                maxLength={30}
+                value={username}
+                onChange={(e) => handleUsernameChange(e.target.value)}
+                onBlur={() => {
+                  const trimmed = username.trim();
+                  if (trimmed.length >= 3 && USERNAME_REGEX.test(trimmed)) {
+                    cekKetersediaanUsername(trimmed);
+                  }
+                }}
+                placeholder={
+                  role === 'bank_sampah' ? 'Contoh: Bank Sampah Melati' : 'Contoh: Rizky W'
+                }
+                className={`w-full px-3.5 py-2.5 text-sm rounded-xl border focus:outline-none ${
+                  usernameStatus === 'invalid' || usernameStatus === 'taken'
+                    ? 'border-rose-400 focus:border-rose-600 bg-rose-50/30'
+                    : usernameStatus === 'ok'
+                    ? 'border-emerald-500 focus:border-emerald-600'
+                    : 'border-slate-300 focus:border-emerald-600'
+                }`}
               />
+              {usernameStatus === 'checking' && (
+                <p className="text-[11px] text-slate-500 mt-1">Memeriksa ketersediaan username...</p>
+              )}
+              {usernameHint && usernameStatus !== 'checking' && (
+                <p
+                  className={`text-[11px] font-semibold mt-1 ${
+                    usernameStatus === 'ok' ? 'text-emerald-700' : 'text-rose-600'
+                  }`}
+                >
+                  {usernameHint}
+                </p>
+              )}
             </div>
 
             {/* Lokasi Otomatis Khusus Bank Sampah */}
@@ -324,16 +480,26 @@ export default function RegisterPage() {
               </div>
             )}
 
+            {/* Input Email */}
             <div>
-              <label className="block text-xs font-bold text-slate-700 mb-1.5">
-                Alamat Email
-              </label>
+              <div className="flex items-center justify-between mb-1.5">
+                <label className="block text-xs font-bold text-slate-700">
+                  Alamat Email
+                </label>
+                {role === 'masyarakat' && (
+                  <span className="text-[10px] text-emerald-700 font-bold">
+                    Wajib @gmail.com
+                  </span>
+                )}
+              </div>
               <input
                 type="email"
                 required
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
-                placeholder="nama@email.com"
+                placeholder={
+                  role === 'masyarakat' ? 'nama@gmail.com' : 'unit@banksampah.id / @gmail.com'
+                }
                 className="w-full px-3.5 py-2.5 text-sm rounded-xl border border-slate-300 focus:outline-none focus:border-emerald-600"
               />
             </div>
@@ -355,7 +521,7 @@ export default function RegisterPage() {
 
             <button
               type="submit"
-              disabled={loading}
+              disabled={loading || usernameStatus === 'invalid' || usernameStatus === 'taken'}
               className="w-full py-3 bg-emerald-600 hover:bg-emerald-700 disabled:bg-emerald-400 text-white text-sm font-bold rounded-xl shadow-xs transition cursor-pointer"
             >
               {loading ? 'Mendaftarkan Akun...' : 'Daftar Sekarang'}
