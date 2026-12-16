@@ -16,9 +16,6 @@ export const metadata: Metadata = {
   title: "TrashPay — Bank Sampah Digital",
   description:
     "Platform pengelolaan Bank Sampah Digital berbasis pemindaian AI 3R, bulking otomatis, dan penukaran poin reward.",
-  icons: {
-    icon: "/public/logo.png",
-  },
 };
 
 export default function RootLayout({ children }: LayoutProps<"/">) {
