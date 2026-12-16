@@ -91,7 +91,7 @@ export default function LoginPage() {
         if (authError.message.toLowerCase().includes('email not confirmed')) {
           throw new Error('Email akun belum diverifikasi. Silakan cek kotak masuk email Anda.');
         }
-        throw new Error('Password salah. Silakan periksa kembali kata sandi Anda.');
+        throw new Error('Kata Sandi salah. Silakan periksa kembali kata sandi Anda.');
       }
 
       // 4. Arahkan ke dashboard sesuai peran (Masyarakat / Bank Sampah / Admin)
