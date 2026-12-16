@@ -292,13 +292,8 @@ export default function RegisterPage() {
       {/* Panel Kiri */}
       <div className="lg:w-5/12 bg-linear-to-br from-emerald-800 via-emerald-700 to-teal-700 text-white p-8 lg:p-12 flex flex-col justify-between">
         <div>
-          <Link href="/" className="inline-flex items-center gap-2.5">
-            <div className="w-9 h-9 rounded-lg bg-white/15 flex items-center justify-center font-bold">
-              <svg className="w-5 h-5" fill="none" stroke="currentColor" strokeWidth={2.2} viewBox="0 0 24 24">
-                <path strokeLinecap="round" strokeLinejoin="round" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
-              </svg>
-            </div>
-            <span className="text-xl font-extrabold tracking-tight">
+          <Link href="/" className="inline-block">
+            <span className="text-2xl font-extrabold tracking-tight">
               Trash<span className="text-amber-300">Pay</span>
             </span>
           </Link>
@@ -328,7 +323,7 @@ export default function RegisterPage() {
         </div>
 
         <p className="hidden lg:block text-xs text-emerald-100/75">
-          &copy; 2026 TrashPay — e-Bank Sampah Digital.
+          &copy; 2026 TrashPay — Bank Sampah Digital.
         </p>
       </div>
 

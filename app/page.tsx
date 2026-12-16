@@ -4,6 +4,7 @@ import dynamic from 'next/dynamic';
 import Link from 'next/link';
 import { useState } from 'react';
 import Navbar from '../components/Navbar';
+import SplashIntro from '../components/SplashIntro';
 
 // Memuat PetaBankSampah secara dinamis agar aman dari error SSR Leaflet
 const PetaBankSampah = dynamic(() => import('../components/PetaBankSampah'), {
@@ -39,6 +40,7 @@ const FAQ_LIST = [
 ];
 
 export default function HomePage() {
+  const [showNavbar, setShowNavbar] = useState(false);
   const [openFaq, setOpenFaq] = useState<number | null>(0);
   const [tiketTerkirim, setTiketTerkirim] = useState(false);
   const [namaPengirim, setNamaPengirim] = useState('');
@@ -55,7 +57,10 @@ export default function HomePage() {
 
   return (
     <div className="min-h-screen bg-slate-50 text-slate-800 flex flex-col">
-      <Navbar />
+      {/* Layar Pembuka dengan Animasi Tap Logo */}
+      <SplashIntro logoSrc="/logo.png" onStartExit={() => setShowNavbar(true)} />
+
+      {showNavbar && <Navbar />}
 
       {/* 1. HERO SECTION */}
       <section
