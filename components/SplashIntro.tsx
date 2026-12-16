@@ -38,7 +38,7 @@ export default function SplashIntro({
 
   return (
     <div
-      className={`fixed inset-0 z-[9999] flex flex-col items-center justify-center bg-linear-to-br from-emerald-900 via-emerald-800 to-teal-800 text-white px-6 select-none transition-all duration-700 ease-out ${
+      className={`fixed inset-0 z-9999 flex flex-col items-center justify-center bg-linear-to-br from-emerald-900 via-emerald-800 to-teal-800 text-white px-6 select-none transition-all duration-700 ease-out ${
         isExiting ? 'opacity-0 scale-105 pointer-events-none' : 'opacity-100 scale-100'
       }`}
     >
