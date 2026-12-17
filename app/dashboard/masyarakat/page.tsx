@@ -1754,7 +1754,7 @@ export default function MasyarakatDashboard() {
                         onClick={handleBatalkanPenyerahan}
                         className="px-2.5 py-1 rounded-lg bg-white hover:bg-rose-50 text-rose-600 border border-rose-200 text-[11px] font-bold transition cursor-pointer shrink-0"
                       >
-                        Ubah Tujuan
+                        Batalkan Penyerahan
                       </button>
                     )}
                   </div>
