@@ -3,6 +3,7 @@
 import { useRouter } from 'next/navigation';
 import { useEffect, useState } from 'react';
 import LogoutConfirmModal from '../../../components/LogoutConfirm';
+import RiwayatPenukaranVoucherAdmin from '../../../components/RiwayatPenukaranVoucher';
 import ToastNotif, { ToastData } from '../../../components/ToastNotif';
 import { supabase } from '../../../lib/supabase';
 
@@ -43,7 +44,9 @@ interface VoucherItem {
 
 export default function AdminDashboard() {
   const router = useRouter();
-  const [tab, setTab] = useState<'konversi' | 'pencairan' | 'voucher'>('konversi');
+  const [tab, setTab] = useState<'konversi' | 'pencairan' | 'voucher' | 'riwayat_voucher'>(
+    'konversi'
+  );
   const [transaksiList, setTransaksiList] = useState<TransaksiPendapatan[]>([]);
   const [pengajuanCair, setPengajuanCair] = useState<PengajuanCair[]>([]);
   const [voucherList, setVoucherList] = useState<VoucherItem[]>([]);
@@ -100,14 +103,44 @@ export default function AdminDashboard() {
   // Setujui Konversi Pendapatan ke Poin
   const handleSetujuiKonversi = async (item: TransaksiPendapatan) => {
     const userId = item.wadah_bulking?.user_id;
-    const saldoLama = item.wadah_bulking?.profiles?.saldo_poin ?? 0;
     const poinBaru = item.nominal_pendapatan;
 
     if (userId) {
-      await supabase
+      const { data: profTerbaru, error: fetchErr } = await supabase
+        .from('profiles')
+        .select('saldo_poin')
+        .eq('id', userId)
+        .single();
+
+      if (fetchErr) {
+        setNotif({
+          type: 'err',
+          title: 'Gagal Membaca Saldo',
+          text: `Tidak dapat membaca saldo nasabah: ${fetchErr.message}`,
+        });
+        return;
+      }
+
+      const saldoLama = Number(
+        profTerbaru?.saldo_poin ?? item.wadah_bulking?.profiles?.saldo_poin ?? 0
+      );
+
+      const { data: updatedProf, error: updateErr } = await supabase
         .from('profiles')
         .update({ saldo_poin: saldoLama + poinBaru })
-        .eq('id', userId);
+        .eq('id', userId)
+        .select('id');
+
+      if (updateErr || !updatedProf || updatedProf.length === 0) {
+        setNotif({
+          type: 'err',
+          title: 'Gagal Menambah Poin',
+          text: updateErr
+            ? updateErr.message
+            : 'Pembaruan saldo ditolak oleh kebijakan RLS Supabase. Pastikan policy UPDATE Admin pada tabel profiles sudah aktif.',
+        });
+        return;
+      }
 
       await supabase.from('log_poin').insert({
         user_id: userId,
@@ -148,7 +181,22 @@ export default function AdminDashboard() {
 
   // Setujui Pencairan E-Wallet
   const handleSetujuiCair = async (item: PengajuanCair) => {
-    const saldoSaatIni = item.profiles?.saldo_poin ?? 0;
+    const { data: profTerbaru, error: fetchErr } = await supabase
+      .from('profiles')
+      .select('saldo_poin')
+      .eq('id', item.user_id)
+      .single();
+
+    if (fetchErr) {
+      setNotif({
+        type: 'err',
+        title: 'Gagal Membaca Saldo',
+        text: `Tidak dapat membaca saldo nasabah: ${fetchErr.message}`,
+      });
+      return;
+    }
+
+    const saldoSaatIni = Number(profTerbaru?.saldo_poin ?? item.profiles?.saldo_poin ?? 0);
     if (saldoSaatIni < item.nominal_poin) {
       setNotif({
         type: 'err',
@@ -162,10 +210,22 @@ export default function AdminDashboard() {
       ? `${item.provider_ewallet} - ${item.nomor_ewallet}`
       : item.nomor_ewallet;
 
-    await supabase
+    const { data: updatedProf, error: updateErr } = await supabase
       .from('profiles')
       .update({ saldo_poin: saldoSaatIni - item.nominal_poin })
-      .eq('id', item.user_id);
+      .eq('id', item.user_id)
+      .select('id');
+
+    if (updateErr || !updatedProf || updatedProf.length === 0) {
+      setNotif({
+        type: 'err',
+        title: 'Gagal Memotong Saldo',
+        text: updateErr
+          ? updateErr.message
+          : 'Pembaruan saldo ditolak oleh kebijakan RLS Supabase. Pastikan policy UPDATE Admin pada tabel profiles sudah aktif.',
+      });
+      return;
+    }
 
     await supabase.from('log_poin').insert({
       user_id: item.user_id,
@@ -452,6 +512,7 @@ export default function AdminDashboard() {
             { id: 'konversi', label: '1. Konversi Pendapatan ke Poin' },
             { id: 'pencairan', label: '2. Validasi Pencairan E-Wallet' },
             { id: 'voucher', label: '3. Kelola Katalog Voucher' },
+            { id: 'riwayat_voucher', label: '4. Riwayat Penukaran Voucher & E-Wallet' },
           ].map((t) => (
             <button
               key={t.id}
@@ -633,7 +694,10 @@ export default function AdminDashboard() {
                 </div>
                 <ul className="text-xs space-y-1.5">
                   {logUserTerpilih.map((log) => (
-                    <li key={log.id} className="flex justify-between border-b border-slate-100 py-1.5">
+                    <li
+                      key={log.id}
+                      className="flex justify-between border-b border-slate-100 py-1.5"
+                    >
                       <span className="text-slate-700">{log.jenis_aktivitas}</span>
                       <span
                         className={
@@ -669,7 +733,9 @@ export default function AdminDashboard() {
 
               <form onSubmit={handleSimpanVoucher} className="space-y-3.5">
                 <div>
-                  <label className="block text-xs font-bold text-slate-700 mb-1">Nama Voucher</label>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">
+                    Nama Voucher
+                  </label>
                   <input
                     type="text"
                     required
@@ -681,7 +747,9 @@ export default function AdminDashboard() {
                 </div>
                 <div className="grid grid-cols-2 gap-3">
                   <div>
-                    <label className="block text-xs font-bold text-slate-700 mb-1">Harga (Poin)</label>
+                    <label className="block text-xs font-bold text-slate-700 mb-1">
+                      Harga (Poin)
+                    </label>
                     <input
                       type="number"
                       min={100}
@@ -724,10 +792,17 @@ export default function AdminDashboard() {
             </div>
 
             <div className="lg:col-span-7 bg-white rounded-2xl border border-slate-200 overflow-hidden">
-              <div className="p-5 border-b border-slate-100">
+              <div className="p-5 border-b border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                 <h2 className="text-base font-extrabold text-slate-900">
                   Daftar Katalog Voucher Aktif ({voucherList.length})
                 </h2>
+                <button
+                  type="button"
+                  onClick={() => setTab('riwayat_voucher')}
+                  className="text-xs font-bold text-emerald-600 hover:text-emerald-800 hover:underline self-start sm:self-auto cursor-pointer"
+                >
+                  Lihat Riwayat Penukar &rarr;
+                </button>
               </div>
 
               {voucherList.length === 0 ? (
@@ -749,9 +824,15 @@ export default function AdminDashboard() {
                       {voucherList.map((v) => (
                         <tr
                           key={v.id}
-                          className={editingVoucherId === v.id ? 'bg-amber-50/60' : 'hover:bg-slate-50/70'}
+                          className={
+                            editingVoucherId === v.id
+                              ? 'bg-amber-50/60'
+                              : 'hover:bg-slate-50/70'
+                          }
                         >
-                          <td className="py-3.5 px-5 font-bold text-slate-900">{v.nama_voucher}</td>
+                          <td className="py-3.5 px-5 font-bold text-slate-900">
+                            {v.nama_voucher}
+                          </td>
                           <td className="py-3.5 px-5 font-semibold text-emerald-700">
                             {v.harga_poin.toLocaleString('id-ID')} Poin
                           </td>
@@ -791,6 +872,9 @@ export default function AdminDashboard() {
             </div>
           </div>
         )}
+
+        {/* TAB 4: RIWAYAT PENUKARAN VOUCHER */}
+        {tab === 'riwayat_voucher' && <RiwayatPenukaranVoucherAdmin />}
       </main>
     </div>
   );
