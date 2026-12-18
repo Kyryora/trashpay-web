@@ -5,6 +5,7 @@ import { useEffect, useState } from 'react';
 import LogoutConfirmModal from '../../../components/LogoutConfirm';
 import ToastNotif, { ToastData } from '../../../components/ToastNotif';
 import { supabase } from '../../../lib/supabase';
+import RoleGuard from '../../../components/RoleGuard';
 
 interface BulkingQueue {
   id: string;
@@ -19,7 +20,7 @@ interface BulkingQueue {
   status: string;
 }
 
-export default function BankSampahDashboard() {
+function BankSampahDashboardContent() {
   const router = useRouter();
   const [bankId, setBankId] = useState<string>('');
   const [namaBank, setNamaBank] = useState<string>('');
@@ -344,5 +345,13 @@ export default function BankSampahDashboard() {
         </div>
       </main>
     </div>
+  );
+}
+
+export default function BankSampahDashboard() {
+  return (
+    <RoleGuard allowedRole="bank_sampah">
+      <BankSampahDashboardContent />
+    </RoleGuard>
   );
 }

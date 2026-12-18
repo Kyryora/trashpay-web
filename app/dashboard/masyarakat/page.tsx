@@ -4,6 +4,7 @@ import dynamic from 'next/dynamic';
 import { useRouter } from 'next/navigation';
 import { useEffect, useState } from 'react';
 import LogoutConfirmModal from '../../../components/LogoutConfirm';
+import RoleGuard from '../../../components/RoleGuard';
 import ToastNotif, { ToastData } from '../../../components/ToastNotif';
 import { supabase } from '../../../lib/supabase';
 
@@ -102,7 +103,7 @@ function hitungJarakRuteKm(lat1: number, lon1: number, lat2: number, lon2: numbe
   return Number((jarakLurus * 1.3).toFixed(1));
 }
 
-export default function MasyarakatDashboard() {
+function MasyarakatDashboardContent() {
   const router = useRouter();
   const [activeTab, setActiveTab] = useState<'bulking' | 'lokasi' | 'reward' | 'riwayat'>('bulking');
   const [profile, setProfile] = useState<Profile | null>(null);
@@ -842,6 +843,16 @@ export default function MasyarakatDashboard() {
     e.preventDefault();
     if (!profile) return;
 
+    const cleanNomor = nomorTujuan.replace(/\D/g, '');
+    if (cleanNomor.length < 12 || cleanNomor.length > 15) {
+      setNotif({
+        type: 'err',
+        title: 'Nomor E-Wallet Tidak Valid',
+        text: 'Nomor telepon / E-Wallet harus berupa angka saja dan minimal 12 digit (maksimal 15 digit).',
+      });
+      return;
+    }
+
     if (nominalCair < 10000) {
       setNotif({
         type: 'err',
@@ -862,7 +873,7 @@ export default function MasyarakatDashboard() {
     const { error } = await supabase.from('pengajuan_pencairan').insert({
       user_id: profile.id,
       provider_ewallet: providerEwallet,
-      nomor_ewallet: nomorTujuan.trim(),
+      nomor_ewallet: cleanNomor,
       nominal_poin: nominalCair,
       status: 'pending',
     });
@@ -2005,16 +2016,32 @@ export default function MasyarakatDashboard() {
                 </div>
                 <div>
                   <label className="block text-xs font-bold text-slate-700 mb-1">
-                    Nomor HP E-Wallet
+                    Nomor Telepon / E-Wallet
                   </label>
                   <input
                     type="tel"
+                    inputMode="numeric"
+                    pattern="[0-9]{12,15}"
                     required
+                    minLength={12}
+                    maxLength={15}
                     value={nomorTujuan}
-                    onChange={(e) => setNomorTujuan(e.target.value)}
-                    placeholder="0812xxxxxxxx"
-                    className="w-full px-3.5 py-2 text-sm rounded-xl border border-slate-300"
+                    onChange={(e) => {
+                      const hanyaAngka = e.target.value.replace(/\D/g, '').slice(0, 15);
+                      setNomorTujuan(hanyaAngka);
+                    }}
+                    placeholder="Contoh: 081234567890"
+                    className="w-full px-3.5 py-2.5 text-sm rounded-xl border border-slate-300 focus:outline-none focus:border-emerald-600"
                   />
+                  {nomorTujuan.length > 0 && nomorTujuan.length < 12 ? (
+                    <p className="text-[11px] font-semibold text-rose-600 mt-1">
+                      Minimal 12 angka (saat ini {nomorTujuan.length} angka).
+                    </p>
+                  ) : (
+                    <p className="text-[11px] text-slate-500 mt-1">
+                      Hanya angka, minimal 12 digit (maksimal 15 digit).
+                    </p>
+                  )}
                 </div>
                 <div>
                   <label className="block text-xs font-bold text-slate-700 mb-1">Nominal Poin</label>
@@ -2217,5 +2244,13 @@ export default function MasyarakatDashboard() {
         )}
       </main>
     </div>
+  );
+}
+
+export default function MasyarakatDashboard() {
+  return (
+    <RoleGuard allowedRole="masyarakat">
+      <MasyarakatDashboardContent />
+    </RoleGuard>
   );
 }

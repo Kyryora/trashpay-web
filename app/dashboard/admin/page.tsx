@@ -6,6 +6,7 @@ import LogoutConfirmModal from '../../../components/LogoutConfirm';
 import RiwayatPenukaranVoucherAdmin from '../../../components/RiwayatPenukaranVoucher';
 import ToastNotif, { ToastData } from '../../../components/ToastNotif';
 import { supabase } from '../../../lib/supabase';
+import RoleGuard from '../../../components/RoleGuard';
 
 interface TransaksiPendapatan {
   id: string;
@@ -42,7 +43,7 @@ interface VoucherItem {
   stok: number;
 }
 
-export default function AdminDashboard() {
+function AdminDashboardContent() {
   const router = useRouter();
   const [tab, setTab] = useState<'konversi' | 'pencairan' | 'voucher' | 'riwayat_voucher'>(
     'konversi'
@@ -877,5 +878,13 @@ export default function AdminDashboard() {
         {tab === 'riwayat_voucher' && <RiwayatPenukaranVoucherAdmin />}
       </main>
     </div>
+  );
+}
+
+export default function AdminDashboard() {
+  return (
+    <RoleGuard allowedRole="admin">
+      <AdminDashboardContent />
+    </RoleGuard>
   );
 }
